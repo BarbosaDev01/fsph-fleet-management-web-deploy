@@ -33,6 +33,12 @@ export const routes: RouteObject[] = [
     children: [
       { index: true, element: <HomePage /> },
       {
+        path: 'importacao',
+        lazy: async () => ({
+          Component: (await import('@/features/fleet-import/FleetImportPage')).FleetImportPage,
+        }),
+      },
+      {
         path: 'relatorios',
         lazy: async () => ({
           Component: (await import('@/features/reports/ReportsRoute')).ReportsRoute,

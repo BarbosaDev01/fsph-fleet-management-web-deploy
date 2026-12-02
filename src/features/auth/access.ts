@@ -26,6 +26,7 @@ export function useAccess() {
   const canAny = (required: readonly Permission[]) => required.some(can);
   const canVisit = (path: string) => {
     path = path.split(/[?#]/)[0]!.replace(/\/+$/, '') || '/';
+    if (path === '/importacao' || path.startsWith('/importacao/')) return data?.role === 'ADMIN';
     if (path === '/solicitacoes/nova') return can('TRIP_REQUESTS_WRITE');
     if (path === '/relatorios')
       return (

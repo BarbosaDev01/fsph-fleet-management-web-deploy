@@ -105,7 +105,7 @@ describe('App', () => {
     expect(menu.getByRole('link', { name: 'Painel da frota' })).toBeVisible();
     expect(menu.queryByRole('link', { name: 'Motoristas' })).not.toBeInTheDocument();
     expect(menu.queryByRole('link', { name: 'Usuários' })).not.toBeInTheDocument();
-    expect(menu.queryByText('Administração')).not.toBeInTheDocument();
+    expect(menu.getByRole('link', { name: 'Importação da frota' })).toBeVisible();
     expect(menu.queryByText('Operação')).not.toBeInTheDocument();
   });
 
