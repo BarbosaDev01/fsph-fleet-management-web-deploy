@@ -1,0 +1,510 @@
+diff --git a/src/main/java/br/com/gestaofrota/application/services/FuelingService.java b/src/main/java/br/com/gestaofrota/application/services/FuelingService.java
+index 53e49f6..76be86e 100644
+--- a/src/main/java/br/com/gestaofrota/application/services/FuelingService.java
++++ b/src/main/java/br/com/gestaofrota/application/services/FuelingService.java
+@@ -3,14 +3,17 @@ package br.com.gestaofrota.application.services;
+ import br.com.gestaofrota.api.v1.dtos.responses.FleetConsumptionReportResponse;
+ import br.com.gestaofrota.api.v1.dtos.responses.VehicleConsumptionSummaryResponse;
+ import br.com.gestaofrota.domain.enums.FuelType;
++import br.com.gestaofrota.domain.enums.UserRole;
+ import br.com.gestaofrota.domain.exceptions.ConflictException;
+ import br.com.gestaofrota.domain.exceptions.InvalidRequestException;
+ import br.com.gestaofrota.domain.exceptions.ResourceNotFoundException;
++import br.com.gestaofrota.domain.exceptions.UnauthorizedAccessException;
+ import br.com.gestaofrota.domain.models.Fueling;
+ import br.com.gestaofrota.domain.models.PrimeFuelStation;
+ import br.com.gestaofrota.domain.models.User;
+ import br.com.gestaofrota.domain.models.Vehicle;
+ import br.com.gestaofrota.infra.repositories.FuelingRepository;
++import br.com.gestaofrota.infra.repositories.DriverRepository;
+ import br.com.gestaofrota.infra.repositories.PrimeFuelStationRepository;
+ import br.com.gestaofrota.infra.repositories.UserRepository;
+ import br.com.gestaofrota.infra.repositories.VehicleRepository;
+@@ -37,6 +40,8 @@ public class FuelingService {
+     private final PrimeFuelStationRepository stations;
+     private final VehicleRepository vehicles;
+     private final UserRepository users;
++    private final DriverRepository drivers;
++    private final TripVehicleAuthorization authorization;
+     private final Clock clock;
+ 
+     @Autowired
+@@ -44,9 +49,11 @@ public class FuelingService {
+             FuelingRepository fuelings,
+             PrimeFuelStationRepository stations,
+             VehicleRepository vehicles,
+-            UserRepository users
++            UserRepository users,
++            DriverRepository drivers,
++            TripVehicleAuthorization authorization
+     ) {
+-        this(fuelings, stations, vehicles, users, Clock.systemDefaultZone());
++        this(fuelings, stations, vehicles, users, drivers, authorization, Clock.systemDefaultZone());
+     }
+ 
+     FuelingService(
+@@ -54,12 +61,16 @@ public class FuelingService {
+             PrimeFuelStationRepository stations,
+             VehicleRepository vehicles,
+             UserRepository users,
++            DriverRepository drivers,
++            TripVehicleAuthorization authorization,
+             Clock clock
+     ) {
+         this.fuelings = fuelings;
+         this.stations = stations;
+         this.vehicles = vehicles;
+         this.users = users;
++        this.drivers = drivers;
++        this.authorization = authorization;
+         this.clock = Objects.requireNonNull(clock);
+     }
+ 
+@@ -98,6 +109,13 @@ public class FuelingService {
+         if (!vehicle.isActive()) {
+             throw new ConflictException("Veículo inativo não pode receber abastecimento");
+         }
++        if (registeredBy.getRole() == UserRole.MOTORISTA) {
++            var driver = drivers.findByUserId(authenticatedUserId)
++                    .orElseThrow(UnauthorizedAccessException::new);
++            if (!driver.isActive() || !authorization.isAuthorized(driver.getId(), vehicleId)) {
++                throw new UnauthorizedAccessException();
++            }
++        }
+         if (odometerKm < vehicle.getCurrentOdometerKm()) {
+             throw new ConflictException("A quilometragem do abastecimento não pode ser menor que a atual do veículo");
+         }
+diff --git a/src/main/java/br/com/gestaofrota/infra/repositories/RouteRepository.java b/src/main/java/br/com/gestaofrota/infra/repositories/RouteRepository.java
+index 9a791b1..b386d76 100644
+--- a/src/main/java/br/com/gestaofrota/infra/repositories/RouteRepository.java
++++ b/src/main/java/br/com/gestaofrota/infra/repositories/RouteRepository.java
+@@ -2,6 +2,7 @@ package br.com.gestaofrota.infra.repositories;
+ 
+ import br.com.gestaofrota.domain.enums.RouteStatus;
+ import br.com.gestaofrota.domain.models.Route;
++import br.com.gestaofrota.domain.models.Vehicle;
+ import jakarta.persistence.LockModeType;
+ import org.springframework.data.domain.Page;
+ import org.springframework.data.domain.Pageable;
+@@ -9,6 +10,8 @@ import org.springframework.data.jpa.domain.Specification;
+ import org.springframework.data.jpa.repository.*;
+ import org.springframework.data.repository.query.Param;
+ import java.util.Optional;
++import java.util.Collection;
++import java.util.List;
+ import java.util.UUID;
+ import java.time.Instant;
+ 
+@@ -24,6 +27,13 @@ public interface RouteRepository extends JpaRepository<Route, UUID>, JpaSpecific
+     boolean existsByVehicleIdAndStatus(UUID vehicleId, RouteStatus status);
+     boolean existsByDriverIdAndStatus(UUID driverId, RouteStatus status);
+ 
++    @Query("select distinct r.vehicle from Route r where r.driver.id = :driverId " +
++            "and r.status in :statuses and r.vehicle.active = true and r.driver.active = true " +
++            "and r.driver.user.active = true " +
++            "and r.driver.user.role = br.com.gestaofrota.domain.enums.UserRole.MOTORISTA")
++    List<Vehicle> findActiveAllocatedVehicles(@Param("driverId") UUID driverId,
++                                            @Param("statuses") Collection<RouteStatus> statuses);
++
+     @Query(value = """
+             SELECT EXISTS (
+                 SELECT 1 FROM routes r
+diff --git a/src/main/java/br/com/gestaofrota/infra/repositories/TripRepository.java b/src/main/java/br/com/gestaofrota/infra/repositories/TripRepository.java
+index fc1eddc..2fcdfac 100644
+--- a/src/main/java/br/com/gestaofrota/infra/repositories/TripRepository.java
++++ b/src/main/java/br/com/gestaofrota/infra/repositories/TripRepository.java
+@@ -2,6 +2,7 @@ package br.com.gestaofrota.infra.repositories;
+ 
+ import br.com.gestaofrota.domain.enums.TripStatus;
+ import br.com.gestaofrota.domain.models.Trip;
++import br.com.gestaofrota.domain.models.Vehicle;
+ import jakarta.persistence.LockModeType;
+ import org.springframework.data.jpa.repository.JpaRepository;
+ import org.springframework.data.jpa.repository.Lock;
+@@ -24,6 +25,13 @@ public interface TripRepository extends JpaRepository<Trip, UUID> {
+ 
+     boolean existsByVehicleIdAndStatus(UUID vehicleId, TripStatus status);
+ 
++    @Query("select distinct t.vehicle from Trip t where t.driver.id = :driverId " +
++            "and t.status = :status and t.vehicle.active = true and t.driver.active = true " +
++            "and t.driver.user.active = true " +
++            "and t.driver.user.role = br.com.gestaofrota.domain.enums.UserRole.MOTORISTA")
++    List<Vehicle> findActiveAllocatedVehicles(@Param("driverId") UUID driverId,
++                                            @Param("status") TripStatus status);
++
+     @Lock(LockModeType.PESSIMISTIC_WRITE)
+     @Query("select trip from Trip trip where trip.id = :id")
+     Optional<Trip> lockById(@Param("id") UUID id);
+diff --git a/src/test/java/br/com/gestaofrota/FuelingAndStationIntegrationTests.java b/src/test/java/br/com/gestaofrota/FuelingAndStationIntegrationTests.java
+index ea4f3b4..85cd495 100644
+--- a/src/test/java/br/com/gestaofrota/FuelingAndStationIntegrationTests.java
++++ b/src/test/java/br/com/gestaofrota/FuelingAndStationIntegrationTests.java
+@@ -8,18 +8,24 @@ import br.com.gestaofrota.domain.enums.FuelType;
+ import br.com.gestaofrota.domain.enums.UserRole;
+ import br.com.gestaofrota.domain.exceptions.ConflictException;
+ import br.com.gestaofrota.domain.models.Fueling;
++import br.com.gestaofrota.domain.models.Driver;
++import br.com.gestaofrota.domain.models.Route;
++import br.com.gestaofrota.domain.models.RouteSchedule;
+ import br.com.gestaofrota.domain.models.PrimeFuelStation;
+ import br.com.gestaofrota.domain.models.Sector;
+ import br.com.gestaofrota.domain.models.User;
+ import br.com.gestaofrota.domain.models.Vehicle;
+ import br.com.gestaofrota.infra.repositories.SectorRepository;
+ import br.com.gestaofrota.infra.repositories.UserRepository;
++import br.com.gestaofrota.infra.repositories.DriverRepository;
++import br.com.gestaofrota.infra.repositories.RouteRepository;
+ import org.junit.jupiter.api.Test;
+ import org.springframework.beans.factory.annotation.Autowired;
+ import org.springframework.boot.test.context.SpringBootTest;
+ 
+ import java.math.BigDecimal;
+ import java.time.LocalDate;
++import java.time.Instant;
+ import java.util.List;
+ import java.util.UUID;
+ import java.util.concurrent.ThreadLocalRandom;
+@@ -45,6 +51,12 @@ class FuelingAndStationIntegrationTests extends PostgresIntegrationTest {
+     @Autowired
+     private FuelingService fuelings;
+ 
++    @Autowired
++    private DriverRepository drivers;
++
++    @Autowired
++    private RouteRepository routes;
++
+     @Test
+     void managesPrimeStationsTracksVehicleConsumptionAndTriggersOutOfPatternAlert() {
+         Sector sector = sectors.save(new Sector("Operações " + UUID.randomUUID()));
+@@ -56,6 +68,9 @@ class FuelingAndStationIntegrationTests extends PostgresIntegrationTest {
+                 UserRole.MOTORISTA
+         ));
+         Vehicle vehicle = vehicles.create(sector.getId(), randomPlate(), "Duster", 5, "Fiscalização", 20_000L);
++        Driver driver = drivers.save(new Driver(motorist));
++        routes.saveAndFlush(new Route(vehicle, driver, motorist,
++                RouteSchedule.resolve(Instant.now(), 60, null)));
+ 
+         String cnpj = randomCnpj();
+         PrimeFuelStation station = stations.create(
+diff --git a/src/test/java/br/com/gestaofrota/GestaoFrotaApplicationTests.java b/src/test/java/br/com/gestaofrota/GestaoFrotaApplicationTests.java
+index 779b009..15038cd 100644
+--- a/src/test/java/br/com/gestaofrota/GestaoFrotaApplicationTests.java
++++ b/src/test/java/br/com/gestaofrota/GestaoFrotaApplicationTests.java
+@@ -37,7 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
+ 
+ @SpringBootTest
+ @ActiveProfiles("test")
+-@MockitoBean(types = FuelingReportQueryService.class)
++@MockitoBean(types = {FuelingReportQueryService.class, br.com.gestaofrota.application.services.DynamicVehicleAssignments.class})
+ class GestaoFrotaApplicationTests {
+     @MockitoBean
+     private br.com.gestaofrota.application.services.SvoCollectionOrderService svoCollectionOrderService;
+diff --git a/src/test/java/br/com/gestaofrota/TripPersistenceIntegrationTests.java b/src/test/java/br/com/gestaofrota/TripPersistenceIntegrationTests.java
+index 41d7353..f8e9d82 100644
+--- a/src/test/java/br/com/gestaofrota/TripPersistenceIntegrationTests.java
++++ b/src/test/java/br/com/gestaofrota/TripPersistenceIntegrationTests.java
+@@ -189,6 +189,7 @@ class TripPersistenceIntegrationTests extends PostgresIntegrationTest {
+     @TestConfiguration(proxyBeanMethods = false)
+     static class IntegrationAuthorizationConfiguration {
+         @Bean
++        @org.springframework.context.annotation.Primary
+         TripVehicleAuthorization integrationAuthorization() {
+             return (driverId, vehicleId) -> true;
+         }
+diff --git a/src/test/java/br/com/gestaofrota/application/services/FuelingAndStationServiceTests.java b/src/test/java/br/com/gestaofrota/application/services/FuelingAndStationServiceTests.java
+index c2774d9..5791d2c 100644
+--- a/src/test/java/br/com/gestaofrota/application/services/FuelingAndStationServiceTests.java
++++ b/src/test/java/br/com/gestaofrota/application/services/FuelingAndStationServiceTests.java
+@@ -7,11 +7,13 @@ import br.com.gestaofrota.domain.enums.UserRole;
+ import br.com.gestaofrota.domain.exceptions.ConflictException;
+ import br.com.gestaofrota.domain.exceptions.InvalidRequestException;
+ import br.com.gestaofrota.domain.models.Fueling;
++import br.com.gestaofrota.domain.models.Driver;
+ import br.com.gestaofrota.domain.models.PrimeFuelStation;
+ import br.com.gestaofrota.domain.models.Sector;
+ import br.com.gestaofrota.domain.models.User;
+ import br.com.gestaofrota.domain.models.Vehicle;
+ import br.com.gestaofrota.infra.repositories.FuelingRepository;
++import br.com.gestaofrota.infra.repositories.DriverRepository;
+ import br.com.gestaofrota.infra.repositories.PrimeFuelStationRepository;
+ import br.com.gestaofrota.infra.repositories.UserRepository;
+ import br.com.gestaofrota.infra.repositories.VehicleRepository;
+@@ -36,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
+ import static org.assertj.core.api.Assertions.assertThatThrownBy;
+ import static org.mockito.ArgumentMatchers.any;
+ import static org.mockito.Mockito.when;
++import static org.mockito.Mockito.lenient;
+ 
+ @ExtendWith(MockitoExtension.class)
+ class FuelingAndStationServiceTests {
+@@ -54,6 +57,12 @@ class FuelingAndStationServiceTests {
+     @Mock
+     private UserRepository userRepository;
+ 
++    @Mock
++    private DriverRepository driverRepository;
++
++    @Mock
++    private TripVehicleAuthorization authorization;
++
+     private PrimeFuelStationService stationService;
+     private FuelingService fuelingService;
+ 
+@@ -61,7 +70,13 @@ class FuelingAndStationServiceTests {
+     void setUp() {
+         Clock clock = Clock.fixed(Instant.parse("2026-10-28T12:00:00Z"), ZoneOffset.UTC);
+         stationService = new PrimeFuelStationService(stationRepository);
+-        fuelingService = new FuelingService(fuelingRepository, stationRepository, vehicleRepository, userRepository, clock);
++        fuelingService = new FuelingService(fuelingRepository, stationRepository, vehicleRepository,
++                userRepository, driverRepository, authorization, clock);
++        lenient().when(driverRepository.findByUserId(any())).thenAnswer(invocation -> {
++            Driver driver = new Driver(userWithId("Motorista autorizado", UserRole.MOTORISTA));
++            return Optional.of(withId(driver, invocation.getArgument(0)));
++        });
++        lenient().when(authorization.isAuthorized(any(), any())).thenReturn(true);
+     }
+ 
+     @Test
+diff --git a/src/test/java/br/com/gestaofrota/infra/config/OpenApiConfigTests.java b/src/test/java/br/com/gestaofrota/infra/config/OpenApiConfigTests.java
+index 0a9b0ea..9e53bd0 100644
+--- a/src/test/java/br/com/gestaofrota/infra/config/OpenApiConfigTests.java
++++ b/src/test/java/br/com/gestaofrota/infra/config/OpenApiConfigTests.java
+@@ -41,7 +41,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
+ @SpringBootTest
+ @AutoConfigureMockMvc
+ @ActiveProfiles("test")
+-@MockitoBean(types = FuelingReportQueryService.class)
++@MockitoBean(types = {FuelingReportQueryService.class, br.com.gestaofrota.application.services.DynamicVehicleAssignments.class})
+ class OpenApiConfigTests {
+     @MockitoBean
+     private br.com.gestaofrota.application.services.SvoCollectionOrderService svoCollectionOrderService;
+diff --git a/src/main/java/br/com/gestaofrota/application/services/DynamicVehicleAssignments.java b/src/main/java/br/com/gestaofrota/application/services/DynamicVehicleAssignments.java
+new file mode 100644
+--- /dev/null
++++ b/src/main/java/br/com/gestaofrota/application/services/DynamicVehicleAssignments.java
+@@ -0,0 +1,42 @@
++package br.com.gestaofrota.application.services;
++
++import br.com.gestaofrota.domain.enums.RouteStatus;
++import br.com.gestaofrota.domain.enums.TripStatus;
++import br.com.gestaofrota.domain.models.Vehicle;
++import br.com.gestaofrota.infra.repositories.RouteRepository;
++import br.com.gestaofrota.infra.repositories.TripRepository;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.UUID;
++
++/** Current operational allocations, without a permanent driver/vehicle or sector binding. */
++@Service
++@Transactional(readOnly = true)
++public class DynamicVehicleAssignments implements VehicleAssignmentQuery, TripVehicleAuthorization {
++    private final RouteRepository routes;
++    private final TripRepository trips;
++
++    public DynamicVehicleAssignments(RouteRepository routes, TripRepository trips) {
++        this.routes = routes;
++        this.trips = trips;
++    }
++
++    @Override
++    public List<Vehicle> findActiveVehiclesForDriver(UUID driverId) {
++        var assigned = new LinkedHashMap<UUID, Vehicle>();
++        routes.findActiveAllocatedVehicles(driverId, List.of(RouteStatus.PLANNED, RouteStatus.IN_PROGRESS))
++                .forEach(vehicle -> assigned.put(vehicle.getId(), vehicle));
++        trips.findActiveAllocatedVehicles(driverId, TripStatus.OPEN)
++                .forEach(vehicle -> assigned.put(vehicle.getId(), vehicle));
++        return List.copyOf(assigned.values());
++    }
++
++    @Override
++    public boolean isAuthorized(UUID driverId, UUID vehicleId) {
++        return findActiveVehiclesForDriver(driverId).stream()
++                .anyMatch(vehicle -> vehicle.getId().equals(vehicleId));
++    }
++}
+diff --git a/src/test/java/br/com/gestaofrota/DynamicVehicleAssignmentsIntegrationTests.java b/src/test/java/br/com/gestaofrota/DynamicVehicleAssignmentsIntegrationTests.java
+new file mode 100644
+--- /dev/null
++++ b/src/test/java/br/com/gestaofrota/DynamicVehicleAssignmentsIntegrationTests.java
+@@ -0,0 +1,152 @@
++package br.com.gestaofrota;
++
++import br.com.gestaofrota.application.services.*;
++import br.com.gestaofrota.domain.enums.FuelType;
++import br.com.gestaofrota.domain.enums.UserRole;
++import br.com.gestaofrota.domain.exceptions.UnauthorizedAccessException;
++import br.com.gestaofrota.domain.models.*;
++import br.com.gestaofrota.infra.repositories.*;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.transaction.annotation.Transactional;
++
++import java.math.BigDecimal;
++import java.time.Instant;
++import java.time.LocalDate;
++import java.util.UUID;
++import java.util.concurrent.ThreadLocalRandom;
++
++import static org.assertj.core.api.Assertions.*;
++
++@SpringBootTest
++@Transactional
++class DynamicVehicleAssignmentsIntegrationTests extends PostgresIntegrationTest {
++    @Autowired private SectorRepository sectors;
++    @Autowired private UserRepository users;
++    @Autowired private DriverRepository drivers;
++    @Autowired private VehicleRepository vehicles;
++    @Autowired private RouteRepository routes;
++    @Autowired private TripRepository trips;
++    @Autowired private PrimeFuelStationRepository stations;
++    @Autowired private FuelingRepository fuelings;
++    @Autowired private VehicleAssignmentQuery assignments;
++    @Autowired private TripVehicleAuthorization authorization;
++    @Autowired private VehicleService vehicleService;
++    @Autowired private TripService tripService;
++    @Autowired private FuelingService fuelingService;
++
++    @Test
++    void plannedAndInProgressAllocationsWorkAcrossSectorsWithoutMissingProvider() {
++        Fixture f = fixture();
++        Route planned = route(f.vehicle(), f.driver());
++        assertThat(vehicleService.assignedToUser(f.user().getId())).extracting(Vehicle::getId)
++                .containsExactly(f.vehicle().getId());
++        assertThat(register(f.user(), f.vehicle()).getVehicle().getId()).isEqualTo(f.vehicle().getId());
++        planned.start(f.vehicle().getCurrentOdometerKm(), Instant.now());
++        routes.saveAndFlush(planned);
++        assertThat(authorization.isAuthorized(f.driver().getId(), f.vehicle().getId())).isTrue();
++        Trip opened = tripService.start(f.user().getId(), f.vehicle().getId(), f.vehicle().getCurrentOdometerKm());
++        assertThat(assignments.findActiveVehiclesForDriver(f.driver().getId())).hasSize(1);
++        tripService.complete(f.user().getId(), opened.getId(), f.vehicle().getCurrentOdometerKm());
++    }
++
++    @Test
++    void motoristCannotFuelAnUnassignedVehicleOrChangeItsOdometer() {
++        Fixture f = fixture();
++        route(f.vehicle(), f.driver());
++        Vehicle other = vehicle(f.vehicle().getSector());
++        assertThatThrownBy(() -> register(f.user(), other)).isInstanceOf(UnauthorizedAccessException.class);
++        assertThat(other.getCurrentOdometerKm()).isEqualTo(1000);
++        assertThat(fuelings.findByVehicleIdOrderByOdometerKmDescCreatedAtDesc(other.getId())).isEmpty();
++    }
++
++    @Test
++    void cancelledAndCompletedRoutesDoNotAuthorizeFueling() {
++        Fixture f = fixture();
++        Route cancelled = route(f.vehicle(), f.driver());
++        cancelled.cancel();
++        routes.saveAndFlush(cancelled);
++        Vehicle completedVehicle = vehicle(f.vehicle().getSector());
++        Route completed = route(completedVehicle, f.driver());
++        completed.start(1000, Instant.now().minusSeconds(60));
++        completed.complete(1000, Instant.now());
++        routes.saveAndFlush(completed);
++        assertThat(assignments.findActiveVehiclesForDriver(f.driver().getId())).isEmpty();
++        assertThatThrownBy(() -> register(f.user(), f.vehicle())).isInstanceOf(UnauthorizedAccessException.class);
++    }
++
++    @Test
++    void cancelledAllocationCanMoveToAnotherDriverAndSector() {
++        Fixture first = fixture();
++        Route allocation = route(first.vehicle(), first.driver());
++        Fixture replacement = fixture();
++        allocation.cancel();
++        routes.saveAndFlush(allocation);
++        route(first.vehicle(), replacement.driver());
++        assertThat(authorization.isAuthorized(first.driver().getId(), first.vehicle().getId())).isFalse();
++        assertThat(authorization.isAuthorized(replacement.driver().getId(), first.vehicle().getId())).isTrue();
++        assertThatThrownBy(() -> register(first.user(), first.vehicle())).isInstanceOf(UnauthorizedAccessException.class);
++        assertThat(register(replacement.user(), first.vehicle()).getRegisteredBy().getId())
++                .isEqualTo(replacement.user().getId());
++    }
++
++    @ParameterizedTest
++    @ValueSource(strings = {"vehicle", "driver", "user", "role"})
++    void inactiveOrNonDriverResourcesAreExcluded(String resource) {
++        Fixture f = fixture();
++        route(f.vehicle(), f.driver());
++        switch (resource) {
++            case "vehicle" -> { f.vehicle().deactivate(); vehicles.saveAndFlush(f.vehicle()); }
++            case "driver" -> { f.driver().deactivate(); drivers.saveAndFlush(f.driver()); }
++            case "user" -> { f.user().update(f.user().getSector(), f.user().getName(), f.user().getEmail(), UserRole.MOTORISTA, false); users.saveAndFlush(f.user()); }
++            case "role" -> { f.user().update(f.user().getSector(), f.user().getName(), f.user().getEmail(), UserRole.EMPLOYEE, true); users.saveAndFlush(f.user()); }
++        }
++        assertThat(assignments.findActiveVehiclesForDriver(f.driver().getId())).isEmpty();
++        assertThat(authorization.isAuthorized(f.driver().getId(), f.vehicle().getId())).isFalse();
++    }
++
++    @Test
++    void openTripPreservesItsDriverAllocationUntilCompletion() {
++        Fixture f = fixture();
++        Trip open = trips.saveAndFlush(new Trip(f.vehicle(), f.driver(), Instant.now().minusSeconds(60), 1000));
++        assertThat(authorization.isAuthorized(f.driver().getId(), f.vehicle().getId())).isTrue();
++        open.complete(Instant.now(), 1000);
++        trips.saveAndFlush(open);
++        assertThat(assignments.findActiveVehiclesForDriver(f.driver().getId())).isEmpty();
++    }
++
++    @Test
++    void managerWithFuelingAuthorityDoesNotRequireDriverAllocation() {
++        Fixture f = fixture();
++        User manager = users.saveAndFlush(new User(f.user().getSector(), "Gestor", UUID.randomUUID() + "@fsph.test", "hash", UserRole.GESTOR_FROTA));
++        assertThat(register(manager, f.vehicle()).getRegisteredBy().getId()).isEqualTo(manager.getId());
++    }
++
++    private Fixture fixture() {
++        Sector home = sectors.saveAndFlush(new Sector("Pessoas " + UUID.randomUUID()));
++        Sector allocation = sectors.saveAndFlush(new Sector("Operação " + UUID.randomUUID()));
++        User user = users.saveAndFlush(new User(home, "Motorista", UUID.randomUUID() + "@fsph.test", "hash", UserRole.MOTORISTA));
++        Driver driver = drivers.saveAndFlush(new Driver(user));
++        return new Fixture(user, driver, vehicle(allocation));
++    }
++
++    private Vehicle vehicle(Sector sector) {
++        return vehicles.saveAndFlush(new Vehicle(sector, UUID.randomUUID().toString().replace("-", "").substring(0, 7).toUpperCase(), "Veículo", 5, "Operacional", 1000));
++    }
++
++    private Route route(Vehicle vehicle, Driver driver) {
++        return routes.saveAndFlush(new Route(vehicle, driver, driver.getUser(), RouteSchedule.resolve(Instant.now(), 60, null)));
++    }
++
++    private Fueling register(User user, Vehicle vehicle) {
++        String cnpj = String.format("%014d", ThreadLocalRandom.current().nextLong(1, 100_000_000_000_000L));
++        PrimeFuelStation station = stations.saveAndFlush(new PrimeFuelStation("Posto", cnpj, "Aracaju", "SE", "Rua"));
++        return fuelingService.register(user.getId(), vehicle.getId(), station.getId(), LocalDate.now(), 1100,
++                new BigDecimal("10.000"), new BigDecimal("60.00"), FuelType.GASOLINE);
++    }
++
++    private record Fixture(User user, Driver driver, Vehicle vehicle) { }
++}
+diff --git a/docs/alocacao-dinamica-20261202.md b/docs/alocacao-dinamica-20261202.md
+new file mode 100644
+--- /dev/null
++++ b/docs/alocacao-dinamica-20261202.md
+@@ -0,0 +1,20 @@
++# Alocação dinâmica e autorização de abastecimentos — 02/12/2026
++
++Adaptação pontual sobre `c28a6931d973c8dec824811dd974c304cae50654`, preparada para revisão no repositório unificado. Não foi publicada nem aplicada ao servidor atual.
++
++`VehicleService` e `TripService` já dependiam dos contratos `VehicleAssignmentQuery` e `TripVehicleAuthorization`, mas não havia implementação de produção. Isso impedia a consulta `/api/v1/vehicles/me` e o início/conclusão de viagens pelo motorista. Além disso, `FuelingService` aceitava qualquer veículo ativo informado por um motorista com `FUELINGS_WRITE`, mesmo fora dos veículos apresentados pela interface.
++
++`DynamicVehicleAssignments` implementa os dois contratos com as alocações operacionais existentes:
++
++- Rotas `PLANNED` ou `IN_PROGRESS` e viagens `OPEN` concedem acesso ao veículo associado ao motorista.
++- Veículo, motorista e usuário devem estar ativos; o usuário vinculado deve continuar com perfil `MOTORISTA`.
++- Rotas canceladas/concluídas e viagens concluídas deixam de conceder acesso. A consulta considera o estado persistido, sem cache de vínculo permanente.
++- A mesma combinação originada por rota e viagem aparece uma vez. O setor do motorista pode diferir do setor do veículo.
++
++Uma rota planejada autoriza a preparação do veículo antes do início, sem criar um vínculo exclusivo por setor ou impedir outra alocação após seu encerramento/cancelamento. As regras existentes de conflitos de horários e de viagens abertas continuam sendo aplicadas pelos serviços responsáveis. A mudança não cria tabelas nem altera migrations.
++
++No registro de abastecimento, a API verifica novamente o vínculo do motorista depois de bloquear o veículo. Um veículo fora da alocação produz `403 ACCESS_DENIED` antes da gravação e do avanço do hodômetro. Os demais perfis continuam sujeitos à autoridade `FUELINGS_WRITE` do controller, preservando o registro administrativo da frota.
++
++`DynamicVehicleAssignmentsIntegrationTests` cobre consultas reais em PostgreSQL isolado, ausência do antigo erro de provider, alocações planejadas/em andamento/abertas, rejeição de veículo não atribuído, cancelamento/conclusão, troca de motorista entre setores, recursos inativos, mudança de perfil, deduplicação e registro administrativo. Os testes anteriores de consumo passaram a declarar explicitamente a autorização e a rota usadas por seus motoristas; o cenário de persistência de viagens mantém seu provider de teste como `@Primary`.
++
++O patch deve ser aplicado após o patch de importação da mesma integração. Os resultados da execução técnica atual são registrados no relatório geral da integração. A informação antiga de indisponibilidade em `docs/lotacao-usuarios.md` descreve o estado anterior a esta adaptação.
