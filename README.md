@@ -2,6 +2,11 @@
 
 Frontend do sistema de gestão de frotas da FSPH.
 
+Auditoria e preparação seletiva de 02/12/2026:
+[contribuições, patches de backend, validação e limites operacionais](docs/auditoria-integracao-20261202.md).
+O servidor atual ainda precisa ter sua branch e seu backend confirmados antes
+de incorporar essa preparação.
+
 ## Requisitos
 
 - Node.js 24;
