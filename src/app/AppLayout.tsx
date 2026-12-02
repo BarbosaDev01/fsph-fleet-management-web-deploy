@@ -9,6 +9,7 @@ import DirectionsBusOutlined from '@mui/icons-material/DirectionsBusOutlined';
 import DirectionsCarOutlined from '@mui/icons-material/DirectionsCarOutlined';
 import EventNoteOutlined from '@mui/icons-material/EventNoteOutlined';
 import GroupOutlined from '@mui/icons-material/GroupOutlined';
+import UploadFileOutlined from '@mui/icons-material/UploadFileOutlined';
 import HomeOutlined from '@mui/icons-material/HomeOutlined';
 import LocalGasStationOutlined from '@mui/icons-material/LocalGasStationOutlined';
 import LogoutRounded from '@mui/icons-material/LogoutRounded';
@@ -80,6 +81,7 @@ const navigation: readonly { group: string; items: readonly NavEntry[] }[] = [
       ['/setores', 'Setores', ApartmentOutlined],
       ['/usuarios', 'Usuários', GroupOutlined],
       ['/permissoes', 'Permissões', VerifiedUserOutlined],
+      ['/importacao', 'Importação da frota', UploadFileOutlined],
     ],
   },
 ];
