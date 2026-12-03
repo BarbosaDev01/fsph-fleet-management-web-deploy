@@ -1,5 +1,9 @@
 # Auditoria e adaptação backend — 02/12/2026
 
+> Em 03/12, o Render confirmou `76781d87` como commit ativo. Ele difere de
+> `c28a693` somente em documentação. Os patches foram reaplicados e conferidos
+> sobre o SHA efetivamente publicado; veja [a verificação atual](../base-staging-verificada-20261203.md).
+
 O destino `BarbosaDev01/fsph-fleet-management-web-deploy` não contém aplicação Java em nenhuma branch remota consultada: contém frontend, contrato OpenAPI e patches em `docs/backend`. Por isso, esta entrega mantém essa organização e centraliza o novo backend em um patch revisável, sem copiar a aplicação inteira nem alterar os repositórios originais.
 
 Referências verificadas após `git fetch origin --prune`:

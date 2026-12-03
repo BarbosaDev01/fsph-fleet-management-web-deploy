@@ -1,5 +1,10 @@
 # Auditoria e integração seletiva — 02/12/2026
 
+> Atualização de 03/12: os deployments foram verificados e a integração foi
+> reapresentada em nova branch a partir do código publicado. Consulte
+> [a base de staging confirmada e as divergências](base-staging-verificada-20261203.md).
+> As referências e incertezas abaixo registram a situação observada em 02/12.
+
 ## Entrega e limites operacionais
 
 A preparação está na branch `integration/upstream-sync-20261202` do repositório

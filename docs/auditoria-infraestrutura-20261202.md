@@ -1,5 +1,9 @@
 # Auditoria operacional da base de integração — 02/12/2026
 
+> Atualização de 03/12: o usuário confirmou Vercel/Render/Neon, e os deployments
+> foram consultados diretamente. Veja [a verificação operacional atual](base-staging-verificada-20261203.md).
+> Este documento mantém o histórico da análise anterior à confirmação.
+
 ## Conclusão e limite da base
 
 A branch usada pelo **servidor atual não foi confirmada**. As evidências disponíveis no repositório e nos PRs descrevem a homologação anterior em Vercel/Render. Elas não demonstram a configuração do servidor para o qual o sistema foi transferido. Nenhum serviço de hospedagem, configuração de servidor ou banco remoto foi alterado nesta auditoria.

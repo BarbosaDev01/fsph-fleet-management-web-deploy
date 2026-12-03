@@ -2,10 +2,14 @@
 
 Frontend do sistema de gestão de frotas da FSPH.
 
+Referência operacional verificada em 03/12/2026:
+[deployments ativos, código publicado, divergências e nova branch de integração](docs/base-staging-verificada-20261203.md).
+Preparação atual: `integration/staging-live-sync-20261203`, sem merge ou deploy.
+
 Auditoria e preparação seletiva de 02/12/2026:
 [contribuições, patches de backend, validação e limites operacionais](docs/auditoria-integracao-20261202.md).
-O servidor atual ainda precisa ter sua branch e seu backend confirmados antes
-de incorporar essa preparação.
+O registro de 02/12 é histórico; a confirmação dos deployments e seus limites
+está no relatório de 03/12 acima.
 
 ## Requisitos
 
