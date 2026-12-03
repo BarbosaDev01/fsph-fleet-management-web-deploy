@@ -7,8 +7,8 @@ for (const width of [1440, 768, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto('/demonstracoes/frota/veiculos/novo');
     await expect(page).toHaveURL(/\/veiculos\/novo$/);
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toBeVisible();
+    const form = page.getByRole('form', { name: 'Cadastro de veículo' });
+    await expect(form).toBeVisible();
     for (const [label, value] of Object.entries({
       Placa: 'XYZ9A12',
       Modelo: 'Van de teste',
@@ -16,12 +16,12 @@ for (const width of [1440, 768, 390]) {
       'Tipo de uso': 'Coleta',
       'Quilometragem atual (km)': '100',
     }))
-      await dialog.getByLabel(label, { exact: true }).fill(value);
+      await form.getByLabel(label, { exact: true }).fill(value);
     const create = page.waitForRequest(
       (request) =>
         new URL(request.url()).pathname === '/api/v1/vehicles' && request.method() === 'POST',
     );
-    await dialog.getByRole('button', { name: 'Salvar' }).click();
+    await form.getByRole('button', { name: 'Cadastrar veículo' }).click();
     expect((await create).postDataJSON()).toEqual({
       sectorId: null,
       plate: 'XYZ9A12',
@@ -30,14 +30,16 @@ for (const width of [1440, 768, 390]) {
       usageType: 'Coleta',
       currentOdometerKm: 100,
     });
+    await expect(page.getByText('Veículo cadastrado com sucesso.', { exact: true })).toBeVisible();
+    await page.getByRole('link', { name: 'Editar veículo', exact: true }).click();
+    await page.getByLabel('Modelo', { exact: true }).fill('Van atualizada');
+    await page.getByRole('button', { name: 'Salvar alterações' }).click();
+    await expect(page.getByText('Veículo atualizado com sucesso.', { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'XYZ9A12 · Van atualizada' })).toBeVisible();
+    await page.getByRole('link', { name: 'Voltar aos veículos' }).click();
     const row = page.getByRole('row').filter({ hasText: 'XYZ9A12' });
     await expect(row).toBeVisible();
-    await row.getByRole('button', { name: 'Editar', exact: true }).click();
-    await page.getByRole('dialog').getByLabel('Modelo', { exact: true }).fill('Van atualizada');
-    await page.getByRole('dialog').getByRole('button', { name: 'Salvar' }).click();
-    await expect(row).toContainText('Van atualizada');
-    await page.reload();
-    await expect(row).toContainText('Van atualizada');
     await row.getByRole('button', { name: 'Desativar' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Salvar' }).click();
     await expect(row).toContainText('Inativo');

@@ -67,7 +67,7 @@ for (const folder of ['requests', 'responses']) {
       properties[name] = schema(type);
       const optionalResponse =
         folder === 'responses' &&
-        ((file === 'VehicleResponse.java' && name === 'sectorId') ||
+        ((file === 'VehicleResponse.java' && ['sectorId', 'sectorName'].includes(name)) ||
           (file === 'UserResponse.java' && ['sectorId', 'sectorName'].includes(name)) ||
           (file === 'RouteResponse.java' &&
             ['realStartAt', 'realEndAt', 'startMileage', 'endMileage'].includes(name)) ||

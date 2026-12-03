@@ -1,6 +1,8 @@
 # Cadastro demonstrativo de veículos
 
-O cadastro em `/veiculos/novo` usa exclusivamente o `FleetDataProvider`. Recarregar a página restaura os registros iniciais. Não há endpoints, upload de documentos, transações financeiras ou integração com escalas.
+Este documento descreve o protótipo isolado mantido em `src/features/vehicles/VehicleRegistrationPage.tsx` e seus testes com `FleetDataProvider`. Nesse protótipo, recarregar a página restaura os registros iniciais; não há endpoints, upload de documentos, transações financeiras ou integração com escalas.
+
+As rotas operacionais `/veiculos`, `/veiculos/novo`, `/veiculos/:id` e `/veiculos/:id/editar` usam a API e persistem os dados. Os aliases antigos em `/demonstracoes/frota/veiculos` também encaminham ao módulo real. Consulte [a revisão do cadastro](revisao-cadastro-veiculos.md) para os campos e as regras efetivamente implementados.
 
 ## Suposições locais
 

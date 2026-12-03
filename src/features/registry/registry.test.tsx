@@ -109,7 +109,7 @@ it('combina busca e situação e limpa os filtros', async () => {
   expect(screen.getByText('ABC1D23')).toBeVisible();
 });
 
-it('cria motorista exclusivamente pelo userId de um MOTORISTA ativo', async () => {
+it('preserva o vínculo de usuário existente por userId de um MOTORISTA ativo', async () => {
   const create = vi.fn();
   server.use(
     http.post(`${base}/drivers`, async ({ request }) => {
@@ -118,28 +118,33 @@ it('cria motorista exclusivamente pelo userId de um MOTORISTA ativo', async () =
     }),
   );
   mount('/motoristas');
-  const button = await screen.findByRole('button', { name: 'Novo motorista' });
+  const button = await screen.findByRole('button', { name: 'Vincular usuário existente' });
   await waitFor(() => expect(button).toBeEnabled());
   await userEvent.click(button);
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'Usuário motorista' })).toBeVisible(),
+  );
   await userEvent.click(screen.getByRole('combobox', { name: 'Usuário motorista' }));
   expect(screen.queryByRole('option', { name: /Administrador/ })).not.toBeInTheDocument();
   expect(screen.queryByRole('option', { name: /Motorista inativo/ })).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole('option', { name: /Motorista ativo/ }));
+  await userEvent.click(await screen.findByRole('option', { name: /Motorista ativo/ }));
   await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Salvar' }));
   await waitFor(() => expect(create).toHaveBeenCalledWith({ userId: 'motorista-user' }));
   expect(screen.queryByLabelText('Veículo')).not.toBeInTheDocument();
 });
 
-it('não substitui uma falha no carregamento de usuários por um ID digitado', async () => {
+it('não substitui uma falha na consulta do vínculo por um ID digitado e mantém o cadastro completo', async () => {
   server.use(
     http.get(`${base}/users`, () =>
       HttpResponse.json({ detail: 'Consulta recusada' }, { status: 403 }),
     ),
   );
   mount('/motoristas');
+  await userEvent.click(await screen.findByRole('button', { name: 'Vincular usuário existente' }));
   expect(await screen.findByText('Consulta recusada')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Novo motorista' })).toBeDisabled();
-  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Novo motorista', hidden: true })).toBeEnabled();
+  expect(screen.getByRole('combobox', { name: 'Usuário motorista' })).toBeVisible();
+  expect(screen.queryByRole('textbox', { name: 'Usuário motorista' })).not.toBeInTheDocument();
 });
 
 it('preserva permissões desconhecidas na substituição do perfil', async () => {

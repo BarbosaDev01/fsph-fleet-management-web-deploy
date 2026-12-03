@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { roles, roleLabels, type Dto, type UserRole } from '@/shared/api/types';
 import type { Field, FormValues } from '@/shared/components/FormDialog';
 import { RegistryScreen, ActiveChip } from './RegistryScreen';
-import { driversApi, sectorsApi, usersApi, vehiclesApi } from './api';
+import { driversApi, sectorsApi, usersApi } from './api';
 import { useAccess } from '@/features/auth/access';
 import { ApiFeedback } from '@/shared/components/ApiFeedback';
 
@@ -216,134 +216,7 @@ export function UsersPage() {
   );
 }
 
-export function VehiclesPage() {
-  const { can } = useAccess();
-  const sectors = useQuery({
-    queryKey: ['registry', 'sectors'],
-    queryFn: ({ signal }) => sectorsApi.list(signal),
-    enabled: can('SECTORS_READ'),
-  });
-  const fields: Field[] = [
-    sectorField(sectors.data, false),
-    { name: 'plate', label: 'Placa', required: true, maxLength: 11 },
-    { name: 'model', label: 'Modelo', required: true, maxLength: 150 },
-    { name: 'capacity', label: 'Capacidade', type: 'number', required: true, min: 1 },
-    { name: 'usageType', label: 'Tipo de uso', required: true, maxLength: 50 },
-    {
-      name: 'currentOdometerKm',
-      label: 'Quilometragem atual (km)',
-      type: 'number',
-      required: true,
-      min: 0,
-    },
-  ];
-  const body = (values: FormValues): Dto['CreateVehicleRequest'] => ({
-    sectorId: values.sectorId || null,
-    plate: values.plate!,
-    model: values.model!,
-    capacity: Number(values.capacity),
-    usageType: values.usageType!,
-    currentOdometerKm: Number(values.currentOdometerKm),
-  });
-  return (
-    <RegistryScreen
-      name="vehicles"
-      title="Veículos"
-      createLabel="Novo veículo"
-      list={vehiclesApi.list}
-      filters={[
-        {
-          name: 'active',
-          label: 'Situação',
-          options: activeOptions,
-          value: (row) => String(row.active),
-        },
-        ...(can('SECTORS_READ')
-          ? [
-              {
-                name: 'sector',
-                label: 'Setor',
-                options: (sectors.data ?? []).map((sector) => ({
-                  value: sector.id,
-                  label: sector.name,
-                })),
-                value: (row: Dto['VehicleResponse']) => row.sectorId ?? 'none',
-              },
-            ]
-          : []),
-      ]}
-      columns={[
-        { label: 'Placa', render: (row) => row.plate },
-        { label: 'Modelo', render: (row) => row.model },
-        { label: 'Capacidade', render: (row) => row.capacity },
-        { label: 'Uso', render: (row) => row.usageType },
-        {
-          label: 'Quilometragem',
-          render: (row) => `${row.currentOdometerKm.toLocaleString('pt-BR')} km`,
-        },
-        { label: 'Situação', render: (row) => <ActiveChip active={row.active} /> },
-      ]}
-      filter={(row, text) =>
-        `${row.plate} ${row.model} ${row.usageType}`.toLocaleLowerCase('pt-BR').includes(text)
-      }
-      create={{
-        title: 'Novo veículo',
-        fields,
-        defaults: { currentOdometerKm: '0', sectorId: '' },
-        submit: (values) => vehiclesApi.create(body(values)),
-      }}
-      edit={(row) => ({
-        title: 'Editar veículo',
-        fields: [
-          sectorField(
-            [
-              ...(sectors.data ?? []),
-              ...(row.sectorId && !sectors.data?.some((sector) => sector.id === row.sectorId)
-                ? [{ id: row.sectorId, name: 'Setor atual' }]
-                : []),
-            ],
-            false,
-          ),
-          ...fields.slice(1),
-        ],
-        defaults: {
-          sectorId: row.sectorId ?? '',
-          plate: row.plate,
-          model: row.model,
-          capacity: String(row.capacity),
-          usageType: row.usageType,
-          currentOdometerKm: String(row.currentOdometerKm),
-        },
-        submit: (values) => vehiclesApi.update(row.id, body(values)),
-      })}
-      actions={(row, open) => (
-        <>
-          <Button size="small" component={Link} to={`/veiculos/${row.id}`}>
-            Detalhes
-          </Button>
-          <Button size="small" component={Link} to={`/veiculos/${row.id}/documentos`}>
-            Documentos
-          </Button>
-          {row.active && can('VEHICLES_WRITE') && (
-            <Button
-              color="error"
-              size="small"
-              onClick={() =>
-                open({
-                  title: `Desativar o veículo ${row.plate}?`,
-                  fields: [],
-                  submit: () => vehiclesApi.deactivate(row.id),
-                })
-              }
-            >
-              Desativar
-            </Button>
-          )}
-        </>
-      )}
-    />
-  );
-}
+export { VehicleRegistryPage as VehiclesPage } from '@/features/vehicles/VehicleRegistryPage';
 
 export function DriversPage() {
   const { can } = useAccess();

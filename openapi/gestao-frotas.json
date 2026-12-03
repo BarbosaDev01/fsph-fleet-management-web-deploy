@@ -4476,6 +4476,10 @@
             "format": "uuid",
             "nullable": true
           },
+          "sectorName": {
+            "type": "string",
+            "nullable": true
+          },
           "plate": {
             "type": "string"
           },
@@ -4494,6 +4498,12 @@
           "active": {
             "type": "boolean"
           },
+          "inMaintenance": {
+            "type": "boolean"
+          },
+          "available": {
+            "type": "boolean"
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -4506,12 +4516,15 @@
         "required": [
           "id",
           "sectorId",
+          "sectorName",
           "plate",
           "model",
           "capacity",
           "usageType",
           "currentOdometerKm",
           "active",
+          "inMaintenance",
+          "available",
           "createdAt",
           "updatedAt"
         ]

@@ -1328,12 +1328,15 @@ export interface components {
             id: string;
             /** Format: uuid */
             sectorId: string | null;
+            sectorName: string | null;
             plate: string;
             model: string;
             capacity: number;
             usageType: string;
             currentOdometerKm: number;
             active: boolean;
+            inMaintenance: boolean;
+            available: boolean;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */

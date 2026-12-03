@@ -10,7 +10,9 @@ export function ModuleAccess({ children }: { children: ReactNode }) {
   return (
     <Stack spacing={2}>
       <Alert severity="warning" role="alert">
-        Acesso restrito. Sua conta não tem permissão para consultar este módulo.
+        {pathname === '/motoristas/novo' || /^\/motoristas\/[^/]+\/editar$/.test(pathname)
+          ? 'Acesso restrito. O cadastro e a edição do perfil de motorista alteram uma conta de acesso e exigem permissão para consultar e gerenciar motoristas e gerenciar usuários.'
+          : 'Acesso restrito. Sua conta não tem permissão para consultar este módulo.'}
       </Alert>
       <Button component={Link} to="/" sx={{ alignSelf: 'flex-start' }}>
         Voltar ao início

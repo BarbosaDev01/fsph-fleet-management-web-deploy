@@ -4,58 +4,9 @@ import { Link, useParams } from 'react-router-dom';
 import { ApiFeedback, Loading } from '@/shared/components/ApiFeedback';
 import { PageHeading } from '@/shared/components/PageHeading';
 import { ActiveChip } from './RegistryScreen';
-import { driversApi, vehiclesApi } from './api';
+import { driversApi } from './api';
 
-export function VehicleDetailPage() {
-  const { id = '' } = useParams();
-  const query = useQuery({
-    queryKey: ['registry', 'vehicle', id],
-    queryFn: () => vehiclesApi.find(id),
-  });
-  const vehicle = query.data;
-  return (
-    <Stack spacing={3}>
-      <Button component={Link} to="/veiculos" sx={{ alignSelf: 'flex-start' }}>
-        Voltar aos veículos
-      </Button>
-      <PageHeading title="Detalhes do veículo" />
-      <ApiFeedback
-        error={query.error}
-        retry={() => {
-          void query.refetch();
-        }}
-      />
-      {query.isPending && <Loading />}
-      {vehicle && (
-        <Paper variant="outlined" sx={{ p: 3 }}>
-          <Stack spacing={2}>
-            <Typography component="h2" variant="h6">
-              {vehicle.plate} · {vehicle.model}
-            </Typography>
-            <ActiveChip active={vehicle.active} />
-            <Typography>
-              Capacidade total: {vehicle.capacity} pessoa(s), incluindo o condutor.
-            </Typography>
-            <Typography>Tipo de uso: {vehicle.usageType}</Typography>
-            <Typography>
-              Quilometragem: {vehicle.currentOdometerKm.toLocaleString('pt-BR')} km
-            </Typography>
-            <Typography sx={{ overflowWrap: 'anywhere' }}>
-              Setor: {vehicle.sectorId ?? 'Sem setor'}
-            </Typography>
-            <Button
-              component={Link}
-              to={`/veiculos/${id}/documentos`}
-              sx={{ alignSelf: 'flex-start' }}
-            >
-              Consultar documentos
-            </Button>
-          </Stack>
-        </Paper>
-      )}
-    </Stack>
-  );
-}
+export { VehicleDetailPage } from '@/features/vehicles/VehicleDetailPage';
 
 export function DriverDetailPage() {
   const { id = '' } = useParams();

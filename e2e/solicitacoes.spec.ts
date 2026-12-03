@@ -10,7 +10,7 @@ test('UI: aliases incorporados navegam entre módulos reais', async ({ page }) =
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
   const nav = await openNavigation(page);
   await nav.getByRole('link', { name: 'Análise e agendamento' }).click();
-  await expect(page).toHaveURL(/\/atendimento-svo$/);
+  await expect(page).toHaveURL(/\/analise-viagens$/);
   await expect(
     page.getByRole('heading', { name: 'Análise e agendamento de viagens' }),
   ).toBeVisible();

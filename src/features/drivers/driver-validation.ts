@@ -40,7 +40,7 @@ export const emptyDriverFields: DriverFields = {
   vehicleId: '',
 };
 
-export const licenseCategories = ['A', 'B', 'AB', 'C', 'AC', 'D', 'AD', 'E', 'AE'];
+export const licenseCategories = ['A', 'B', 'AB', 'C', 'AC', 'D', 'AD', 'E', 'AE', 'ACC'];
 export const digits = (value: string) => value.replace(/\D/g, '');
 
 export function validCpf(value: string) {

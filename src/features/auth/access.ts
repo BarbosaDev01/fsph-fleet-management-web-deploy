@@ -34,8 +34,10 @@ export function useAccess() {
         canAny(['TRIP_REQUESTS_READ', 'FUELINGS_READ', 'MAINTENANCES_READ'])
       );
     if (path === '/usuarios/novo') return can('USERS_WRITE');
-    if (path === '/motoristas/novo') return can('DRIVERS_READ') && can('DRIVERS_WRITE');
-    if (path === '/veiculos/novo') return can('VEHICLES_READ') && can('VEHICLES_WRITE');
+    if (path === '/motoristas/novo' || /^\/motoristas\/[^/]+\/editar$/.test(path))
+      return can('DRIVERS_READ') && can('DRIVERS_WRITE') && can('USERS_WRITE');
+    if (path === '/veiculos/novo' || /^\/veiculos\/[^/]+\/editar$/.test(path))
+      return can('VEHICLES_READ') && can('VEHICLES_WRITE');
     if (path === '/abastecimentos/novo') return can('FUELINGS_WRITE') && can('FUEL_STATIONS_READ');
     if (path === '/cartoes-combustivel/novo' || /^\/cartoes-combustivel\/[^/]+\/editar$/.test(path))
       return can('FUEL_CARDS_READ') && can('FUEL_CARDS_WRITE');

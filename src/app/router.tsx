@@ -173,19 +173,25 @@ export const routes: RouteObject[] = [
       {
         path: 'veiculos',
         lazy: async () => ({
-          Component: (await import('@/features/registry/RegistryPages')).VehiclesPage,
+          Component: (await import('@/features/vehicles/VehicleRegistryPage')).VehicleRegistryPage,
         }),
       },
       {
         path: 'veiculos/novo',
         lazy: async () => ({
-          Component: (await import('@/features/registry/RegistryPages')).VehiclesPage,
+          Component: (await import('@/features/vehicles/VehicleFormPage')).VehicleFormPage,
+        }),
+      },
+      {
+        path: 'veiculos/:id/editar',
+        lazy: async () => ({
+          Component: (await import('@/features/vehicles/VehicleFormPage')).VehicleFormPage,
         }),
       },
       {
         path: 'veiculos/:id',
         lazy: async () => ({
-          Component: (await import('@/features/registry/RegistryDetailPages')).VehicleDetailPage,
+          Component: (await import('@/features/vehicles/VehicleDetailPage')).VehicleDetailPage,
         }),
       },
       {
@@ -197,19 +203,25 @@ export const routes: RouteObject[] = [
       {
         path: 'motoristas',
         lazy: async () => ({
-          Component: (await import('@/features/registry/RegistryPages')).DriversPage,
+          Component: (await import('@/features/drivers/DriverRegistryPage')).DriverRegistryPage,
         }),
       },
       {
         path: 'motoristas/novo',
         lazy: async () => ({
-          Component: (await import('@/features/registry/RegistryPages')).DriversPage,
+          Component: (await import('@/features/drivers/DriverFormPage')).DriverFormPage,
+        }),
+      },
+      {
+        path: 'motoristas/:id/editar',
+        lazy: async () => ({
+          Component: (await import('@/features/drivers/DriverFormPage')).DriverFormPage,
         }),
       },
       {
         path: 'motoristas/:id',
         lazy: async () => ({
-          Component: (await import('@/features/registry/RegistryDetailPages')).DriverDetailPage,
+          Component: (await import('@/features/drivers/DriverProfilePage')).DriverProfilePage,
         }),
       },
       {
