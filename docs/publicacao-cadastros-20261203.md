@@ -1,5 +1,9 @@
 # Publicação dos cadastros e preparação Render/Vercel — 03/12/2026
 
+> O deploy foi posteriormente autorizado, concluído e validado. Consulte
+> [Deploy de motoristas, documentos e veículos](deploy-cadastros-20261203.md).
+> O restante deste documento preserva o registro da publicação Git anterior.
+
 ## Escopo e proveniência
 
 As implementações existentes de motoristas, documentos privados e veículos foram
