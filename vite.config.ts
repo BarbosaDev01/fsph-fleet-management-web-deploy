@@ -8,6 +8,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react()],
+    optimizeDeps: { entries: ['index.html'] },
     resolve: {
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url)),
@@ -16,9 +17,12 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5173,
       strictPort: true,
+      watch: {
+        ignored: ['**/.deploy-validation/**', '**/test-results/**', '**/playwright-report/**'],
+      },
       proxy: {
         '/api': {
-          target: env.VITE_API_PROXY_TARGET || 'http://localhost:8080',
+          target: env.VITE_API_PROXY_TARGET || 'http://localhost:8081',
           changeOrigin: true,
         },
       },
@@ -28,6 +32,7 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
     },
     test: {
+      maxWorkers: 1,
       environment: 'jsdom',
       globals: true,
       setupFiles: ['./src/test/setup.ts'],

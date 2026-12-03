@@ -1,0 +1,1046 @@
+diff --git a/docs/importacao-carga-inicial.md b/docs/importacao-carga-inicial.md
+new file mode 100644
+index 0000000..74372b6
+--- /dev/null
++++ b/docs/importacao-carga-inicial.md
+@@ -0,0 +1,37 @@
++# Importação da carga inicial da frota
++
++## Diagnóstico da base atual
++
++- Veículos: `Vehicle`, `VehicleService`, `VehicleController`, `VehicleRepository` e migration V6. O cadastro exige placa única, modelo, capacidade total de assentos, tipo de uso e hodômetro; setor é opcional.
++- Motoristas: `Driver`, `DriverService`, `DriverController`, `DriverRepository` e migration V8. Cada motorista referencia um `User` ativo de perfil `MOTORISTA`, com setor e e-mail únicos. A CNH é cadastrada separadamente e é exigida para agendar viagens.
++- Fornecedores: existe apenas `PrimeFuelStation`, que representa postos credenciados para abastecimento. Não representa locadoras.
++- Contratos e vínculo de locação: não existem no modelo atual. A associação entre veículo e motorista é feita no agendamento de viagem; não há designação cadastral permanente.
++- Não há endpoint de importação, planilha modelo, prévia nem relatório de inconsistências.
++
++## O que o Anexo A informa
++
++O Anexo A do DVP de setembro de 2026 é preliminar. Contém nove veículos com placa, nome de motorista e vagas disponíveis: sete no contrato descrito como L&L / locadora Cronos Drive, um da Reis Transportes e um Fiat Ducato próprio. Contém ainda três Chevrolet S10 próprias do SVO sem placa, cada uma com capacidade declarada para quatro óbitos. Não informa CNPJ, identificador formal de contrato, e-mail/usuário/CNH dos motoristas, hodômetro, modelo de oito dos nove veículos com placa, nem a capacidade de assentos das S10.
++
++## Pendências de negócio que impedem a carga do Anexo A como está
++
++1. Confirmar razão social e CNPJ da locadora responsável por cada contrato; esclarecer a relação entre L&L e Cronos Drive.
++2. Confirmar identificador de cada contrato e se o veículo pode mudar de contrato ao longo do tempo. O usuário confirmou que os motoristas listados representam apenas a situação atual, não uma vinculação permanente.
++3. O usuário confirmou que “vagas disponíveis” exclui o motorista. Para a frota administrativa, `Vehicle.capacity` deve receber vagas + 1. Capacidade de óbitos precisa de campo próprio e não equivale a assentos.
++4. Informar placa, modelo, hodômetro e capacidade de assentos de todos os veículos a cadastrar.
++5. Informar e-mail, setor, situação do usuário e CNH dos motoristas, ou indicar usuários já cadastrados. Definir como fornecer credenciais iniciais sem colocar senhas na planilha.
++6. Confirmar se a carga deve criar apenas registros novos ou atualizar existentes. Até essa definição, duplicatas devem ser erros impeditivos.
++
++## Regras de segurança para a implementação
++
++- A validação deve ser somente leitura para dados de negócio.
++- A confirmação deve usar o mesmo conteúdo de arquivo validado, conferir novamente o banco e gravar tudo em uma transação.
++- Placa, e-mail e CNPJ devem ser normalizados antes de verificar duplicidade dentro da planilha e no banco.
++- Nenhum valor ausente no Anexo A deve ser fabricado na planilha modelo.
++
++## Primeira etapa implementada
++
++O endpoint `/api/v1/fleet-imports/template` disponibiliza modelo Excel com as quatro abas obrigatórias e instruções. Veículos usam os mesmos campos obrigatórios do cadastro individual, com setor identificado por nome. A aba Motoristas informa o e-mail de um usuário `MOTORISTA` já existente; não inclui senha nem cria usuários. Os nomes do Anexo A servem apenas para conferência, sem vínculo permanente com veículo.
++
++`POST /validate` recebe o arquivo, verifica estrutura, campos, duplicidades e cadastros existentes, e retorna prévia, erros, avisos e um token assinado vinculado ao hash SHA-256 do arquivo e ao administrador. A operação é somente leitura. `POST /report` devolve os problemas em Excel. `POST /confirm` exige o mesmo arquivo e token válido, revalida os dados e grava veículos, motoristas e o registro da carga na mesma transação. O hash único de `fleet_import_runs` impede repetir o mesmo arquivo. `GET /api/v1/fleet-imports` lista as cargas concluídas.
++
++As abas Fornecedores e Vínculos fazem parte do modelo e da validação estrutural, mas qualquer linha preenchida nelas gera erro impeditivo. O usuário informou que ainda não há CNPJ das locadoras nem código oficial de contrato. Portanto, não foram criadas entidades de locadoras, contratos ou vínculos contratuais. Essa etapa continua pendente e impede considerar a importação integral concluída. Também não foram criados campos de capacidade de óbitos das S10 sem definição de como essa capacidade será usada nos fluxos operacionais.
+diff --git a/src/main/java/br/com/gestaofrota/api/v1/controllers/FleetImportController.java b/src/main/java/br/com/gestaofrota/api/v1/controllers/FleetImportController.java
+new file mode 100644
+index 0000000..9714ee6
+--- /dev/null
++++ b/src/main/java/br/com/gestaofrota/api/v1/controllers/FleetImportController.java
+@@ -0,0 +1,62 @@
++package br.com.gestaofrota.api.v1.controllers;
++
++import br.com.gestaofrota.application.imports.*;
++import br.com.gestaofrota.infra.security.models.AuthenticatedUser;
++import org.springframework.http.*;
++import org.springframework.security.access.prepost.PreAuthorize;
++import org.springframework.security.core.annotation.AuthenticationPrincipal;
++import org.springframework.web.bind.annotation.*;
++import org.springframework.web.multipart.MultipartFile;
++
++import java.io.IOException;
++import java.util.*;
++
++@RestController
++@RequestMapping("/api/v1/fleet-imports")
++@PreAuthorize("hasRole('ADMIN')")
++public class FleetImportController {
++    private static final MediaType XLSX = MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
++    private final FleetImportService imports;
++    private final FleetWorkbook workbook;
++
++    public FleetImportController(FleetImportService imports, FleetWorkbook workbook) {
++        this.imports = imports; this.workbook = workbook;
++    }
++
++    @GetMapping("/template")
++    public ResponseEntity<byte[]> template() {
++        return download("modelo-importacao-frota.xlsx", workbook.template());
++    }
++
++    @PostMapping(value = "/validate", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
++    public ImportPreview validate(@RequestPart("file") MultipartFile file,
++                                  @AuthenticationPrincipal AuthenticatedUser actor) throws IOException {
++        return imports.validate(file.getBytes(), actor.id());
++    }
++
++    @PostMapping(value = "/report", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
++    public ResponseEntity<byte[]> report(@RequestPart("file") MultipartFile file,
++                                         @AuthenticationPrincipal AuthenticatedUser actor) throws IOException {
++        return download("inconsistencias-importacao.xlsx", workbook.report(imports.validate(file.getBytes(), actor.id()).issues()));
++    }
++
++    @PostMapping(value = "/confirm", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
++    public ResponseEntity<ImportOutcome> confirm(@RequestPart("file") MultipartFile file,
++                                                  @RequestPart("validationToken") String token,
++                                                  @AuthenticationPrincipal AuthenticatedUser actor) throws IOException {
++        ImportOutcome result = imports.confirm(file.getBytes(), actor.id(), token);
++        return result.imported() ? ResponseEntity.ok(result) : ResponseEntity.status(HttpStatus.CONFLICT).body(result);
++    }
++
++    @GetMapping
++    public List<ImportRun> list() {
++        return imports.list();
++    }
++
++    private static ResponseEntity<byte[]> download(String name, byte[] data) {
++        return ResponseEntity.ok().contentType(XLSX)
++                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + name + "\"")
++                .body(data);
++    }
++
++}
+diff --git a/src/main/java/br/com/gestaofrota/application/imports/FleetImportService.java b/src/main/java/br/com/gestaofrota/application/imports/FleetImportService.java
+new file mode 100644
+index 0000000..3851f05
+--- /dev/null
++++ b/src/main/java/br/com/gestaofrota/application/imports/FleetImportService.java
+@@ -0,0 +1,214 @@
++package br.com.gestaofrota.application.imports;
++
++import br.com.gestaofrota.application.services.DriverService;
++import br.com.gestaofrota.application.services.VehicleService;
++import br.com.gestaofrota.domain.enums.UserRole;
++import br.com.gestaofrota.infra.repositories.DriverRepository;
++import br.com.gestaofrota.infra.repositories.SectorRepository;
++import br.com.gestaofrota.infra.repositories.UserRepository;
++import br.com.gestaofrota.infra.repositories.VehicleRepository;
++import org.springframework.beans.factory.annotation.Value;
++import org.springframework.jdbc.core.JdbcTemplate;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++import javax.crypto.Mac;
++import javax.crypto.spec.SecretKeySpec;
++import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
++import java.time.Instant;
++import java.util.*;
++
++@Service
++public class FleetImportService {
++    private static final int MAX_FILE_BYTES = 5 * 1024 * 1024;
++    private final FleetWorkbook workbook;
++    private final VehicleRepository vehicles;
++    private final DriverRepository drivers;
++    private final UserRepository users;
++    private final SectorRepository sectors;
++    private final VehicleService vehicleService;
++    private final DriverService driverService;
++    private final JdbcTemplate jdbc;
++    private final byte[] tokenKey;
++
++    public FleetImportService(FleetWorkbook workbook, VehicleRepository vehicles, DriverRepository drivers,
++                              UserRepository users, SectorRepository sectors, VehicleService vehicleService,
++                              DriverService driverService, JdbcTemplate jdbc, @Value("${app.jwt.secret}") String secret) {
++        this.workbook = workbook; this.vehicles = vehicles; this.drivers = drivers; this.users = users;
++        this.sectors = sectors; this.vehicleService = vehicleService; this.driverService = driverService;
++        this.jdbc = jdbc; this.tokenKey = secret.getBytes(StandardCharsets.UTF_8);
++    }
++
++    @Transactional(readOnly = true)
++    public ImportPreview validate(byte[] file, UUID actorId) {
++        return inspect(file, actorId);
++    }
++
++    @Transactional(readOnly = true)
++    public List<ImportRun> list() {
++        return jdbc.query("SELECT id, file_sha256, actor_user_id, imported_at, vehicle_count, driver_count, supplier_count, link_count FROM fleet_import_runs ORDER BY imported_at DESC LIMIT 100",
++                (rs, row) -> new ImportRun(rs.getObject("id", UUID.class), rs.getString("file_sha256"),
++                        rs.getObject("actor_user_id", UUID.class), rs.getTimestamp("imported_at").toInstant(),
++                        rs.getInt("vehicle_count"), rs.getInt("driver_count"), rs.getInt("supplier_count"), rs.getInt("link_count")));
++    }
++
++    private ImportPreview inspect(byte[] file, UUID actorId) {
++        if (file == null || file.length == 0 || file.length > MAX_FILE_BYTES || !isXlsx(file)) {
++            return new ImportPreview(null, false, 0, 0, 0, 0, 1,
++                    List.of(FleetWorkbook.issue("Arquivo", 0, "Formato", "", "Arquivo vazio, grande demais ou fora do formato .xlsx", "Envie um .xlsx de até 5 MB.")), Map.of());
++        }
++        FleetWorkbook.Parsed parsed = workbook.parse(file);
++        List<ImportIssue> issues = new ArrayList<>(parsed.issues());
++        var rows = parsed.rows();
++        Set<String> plates = new HashSet<>();
++        Set<String> emails = new HashSet<>();
++        Set<String> cnpjs = new HashSet<>();
++        for (var row : rows.get("Veículos")) validateVehicle(row, plates, issues);
++        for (var row : rows.get("Motoristas")) validateDriver(row, emails, issues);
++        for (var row : rows.get("Fornecedores")) {
++            String cnpj = row.get("CNPJ (pendente)").replaceAll("\\D", "");
++            if (!cnpj.isBlank()) {
++                if (!validCnpj(cnpj)) issues.add(FleetWorkbook.issue("Fornecedores", line(row), "CNPJ", row.get("CNPJ (pendente)"), "CNPJ inválido", "Informe um CNPJ válido após confirmação da FSPH."));
++                if (!cnpjs.add(cnpj)) issues.add(FleetWorkbook.issue("Fornecedores", line(row), "CNPJ", row.get("CNPJ (pendente)"), "CNPJ repetido no arquivo", "Deixe apenas uma linha por fornecedor."));
++            }
++            issues.add(FleetWorkbook.issue("Fornecedores", line(row), "Cadastro", "", "Cadastro de locadora pendente de definição", "Confirme razão social, CNPJ e contrato com a FSPH."));
++        }
++        for (var row : rows.get("Vínculos"))
++            issues.add(FleetWorkbook.issue("Vínculos", line(row), "Contrato", "", "Vínculo contratual pendente de definição", "Confirme fornecedor e código oficial do contrato com a FSPH."));
++        if (rows.values().stream().allMatch(List::isEmpty))
++            issues.add(FleetWorkbook.issue("Arquivo", 0, "Dados", "", "A planilha não contém registros", "Preencha ao menos um veículo ou motorista."));
++        String digest = sha256(file);
++        if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM fleet_import_runs WHERE file_sha256 = ?)", Boolean.class, digest)))
++            issues.add(FleetWorkbook.issue("Arquivo", 0, "Carga", digest, "Arquivo já importado", "Não execute novamente a mesma carga."));
++        boolean canImport = issues.stream().noneMatch(i -> "ERRO".equals(i.severity()));
++        String token = canImport ? token(digest, actorId, Instant.now().plusSeconds(3600).getEpochSecond()) : null;
++        return new ImportPreview(token, canImport, rows.get("Veículos").size(), rows.get("Motoristas").size(),
++                rows.get("Fornecedores").size(), rows.get("Vínculos").size(),
++                (int) issues.stream().filter(i -> "ERRO".equals(i.severity())).count(), List.copyOf(issues), rows);
++    }
++
++    private void validateVehicle(Map<String, String> row, Set<String> plates, List<ImportIssue> issues) {
++        int line = line(row);
++        String rawPlate = row.get("Placa *");
++        String plate = rawPlate.replace("-", "").trim().toUpperCase(Locale.ROOT);
++        if (!plate.matches("[A-Z0-9]{7,10}"))
++            issues.add(FleetWorkbook.issue("Veículos", line, "Placa", rawPlate, "Placa inválida", "Informe 7 a 10 letras ou números."));
++        else {
++            if (!plates.add(plate)) issues.add(FleetWorkbook.issue("Veículos", line, "Placa", rawPlate, "Placa repetida no arquivo", "Deixe apenas uma linha por placa."));
++            if (vehicles.existsByPlateIgnoreCase(plate)) issues.add(FleetWorkbook.issue("Veículos", line, "Placa", rawPlate, "Veículo já cadastrado", "Remova a linha ou revise a placa."));
++        }
++        String model = row.get("Modelo *");
++        if (model.isBlank() || model.length() > 150) issues.add(FleetWorkbook.issue("Veículos", line, "Modelo", model, "Modelo obrigatório ou longo demais", "Informe um modelo de até 150 caracteres."));
++        positiveInteger(row, "Capacidade total de assentos *", "Capacidade", line, issues, false);
++        String usage = row.get("Tipo de uso *");
++        if (usage.isBlank() || usage.length() > 50) issues.add(FleetWorkbook.issue("Veículos", line, "Tipo de uso", usage, "Tipo de uso obrigatório ou longo demais", "Informe até 50 caracteres."));
++        positiveInteger(row, "Hodômetro km *", "Hodômetro", line, issues, true);
++        String sector = row.get("Setor");
++        if (!sector.isBlank() && sectors.findByNameIgnoreCase(sector).isEmpty())
++            issues.add(FleetWorkbook.issue("Veículos", line, "Setor", sector, "Setor inexistente", "Use o nome de um setor já cadastrado."));
++    }
++
++    private void validateDriver(Map<String, String> row, Set<String> emails, List<ImportIssue> issues) {
++        int line = line(row);
++        String raw = row.get("E-mail do usuário *");
++        String email = raw.trim().toLowerCase(Locale.ROOT);
++        if (!email.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) {
++            issues.add(FleetWorkbook.issue("Motoristas", line, "E-mail", raw, "E-mail inválido", "Informe o e-mail de um usuário existente."));
++            return;
++        }
++        if (!emails.add(email)) issues.add(FleetWorkbook.issue("Motoristas", line, "E-mail", raw, "E-mail repetido no arquivo", "Deixe apenas uma linha por usuário."));
++        var user = users.findByEmailIgnoreCase(email);
++        if (user.isEmpty()) {
++            issues.add(FleetWorkbook.issue("Motoristas", line, "E-mail", raw, "Usuário inexistente", "Cadastre antes o usuário com perfil MOTORISTA."));
++            return;
++        }
++        if (!user.get().isActive() || user.get().getRole() != UserRole.MOTORISTA)
++            issues.add(FleetWorkbook.issue("Motoristas", line, "E-mail", raw, "Usuário inativo ou sem perfil MOTORISTA", "Corrija o cadastro do usuário."));
++        if (drivers.existsByUserId(user.get().getId()))
++            issues.add(FleetWorkbook.issue("Motoristas", line, "E-mail", raw, "Motorista já cadastrado", "Remova a linha da carga."));
++        String expectedName = row.get("Nome para conferência");
++        if (!expectedName.isBlank() && !expectedName.trim().equalsIgnoreCase(user.get().getName()))
++            issues.add(new ImportIssue("Motoristas", line, "Nome para conferência", expectedName, "AVISO", "Nome difere do usuário cadastrado", "Confira se o e-mail corresponde à pessoa correta."));
++    }
++
++    private static void positiveInteger(Map<String, String> row, String key, String field, int line,
++                                        List<ImportIssue> issues, boolean allowZero) {
++        String value = row.get(key);
++        try {
++            long number = Long.parseLong(value);
++            if (number < 0 || (!allowZero && number == 0) || (!allowZero && number > Integer.MAX_VALUE)) throw new NumberFormatException();
++        } catch (NumberFormatException exception) {
++            issues.add(FleetWorkbook.issue("Veículos", line, field, value, "Número inválido", allowZero ? "Informe um inteiro maior ou igual a zero." : "Informe um inteiro positivo."));
++        }
++    }
++
++    @Transactional
++    public ImportOutcome confirm(byte[] file, UUID actorId, String validationToken) {
++        String digest = file == null ? "" : sha256(file);
++        if (!verifyToken(validationToken, digest, actorId))
++            return rejected(actorId, "Arquivo não corresponde a uma validação válida para este administrador.", List.of());
++        ImportPreview preview = inspect(file, actorId);
++        if (!preview.canImport()) return rejected(actorId, "A carga precisa ser corrigida e validada novamente.", preview.issues());
++        UUID id = UUID.randomUUID();
++        int inserted = jdbc.update("INSERT INTO fleet_import_runs(id,file_sha256,actor_user_id,vehicle_count,driver_count,supplier_count,link_count) VALUES (?,?,?,?,?,0,0) ON CONFLICT (file_sha256) DO NOTHING",
++                id, digest, actorId, preview.vehicleCount(), preview.driverCount());
++        if (inserted == 0) return rejected(actorId, "Arquivo já importado.", List.of());
++        for (var row : preview.rows().get("Veículos")) {
++            var sector = row.get("Setor").isBlank() ? null : sectors.findByNameIgnoreCase(row.get("Setor")).orElseThrow().getId();
++            vehicleService.create(sector, row.get("Placa *"), row.get("Modelo *"),
++                    Integer.parseInt(row.get("Capacidade total de assentos *")), row.get("Tipo de uso *"),
++                    Long.parseLong(row.get("Hodômetro km *")));
++        }
++        for (var row : preview.rows().get("Motoristas")) {
++            UUID userId = users.findByEmailIgnoreCase(row.get("E-mail do usuário *").trim()).orElseThrow().getId();
++            driverService.create(userId);
++        }
++        return new ImportOutcome(true, "Carga importada.", id, actorId, Instant.now(),
++                preview.vehicleCount(), preview.driverCount(), 0, 0, preview.issues());
++    }
++
++    private static ImportOutcome rejected(UUID actorId, String message, List<ImportIssue> issues) {
++        return new ImportOutcome(false, message, null, actorId, null, 0, 0, 0, 0, issues);
++    }
++
++    private static int line(Map<String, String> row) { return Integer.parseInt(row.get("_linha")); }
++    private static boolean validCnpj(String digits) {
++        if (!digits.matches("[0-9]{14}") || digits.chars().distinct().count() == 1) return false;
++        for (int size = 12; size <= 13; size++) {
++            int weight = size == 12 ? 5 : 6;
++            int sum = 0;
++            for (int i = 0; i < size; i++) {
++                sum += Character.digit(digits.charAt(i), 10) * weight;
++                weight = weight == 2 ? 9 : weight - 1;
++            }
++            int check = sum % 11 < 2 ? 0 : 11 - sum % 11;
++            if (check != Character.digit(digits.charAt(size), 10)) return false;
++        }
++        return true;
++    }
++    private static boolean isXlsx(byte[] file) { return file.length > 4 && file[0] == 'P' && file[1] == 'K'; }
++    private static String sha256(byte[] file) {
++        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(file)); }
++        catch (Exception exception) { throw new IllegalStateException(exception); }
++    }
++    private String token(String digest, UUID actor, long expires) {
++        String body = digest + ":" + actor + ":" + expires;
++        return Base64.getUrlEncoder().withoutPadding().encodeToString(body.getBytes(StandardCharsets.UTF_8)) + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(sign(body));
++    }
++    private boolean verifyToken(String token, String digest, UUID actor) {
++        if (token == null) return false;
++        try {
++            String[] parts = token.split("\\.", -1);
++            if (parts.length != 2) return false;
++            String body = new String(Base64.getUrlDecoder().decode(parts[0]), StandardCharsets.UTF_8);
++            if (!MessageDigest.isEqual(sign(body), Base64.getUrlDecoder().decode(parts[1]))) return false;
++            String[] fields = body.split(":", -1);
++            return fields.length == 3 && fields[0].equals(digest) && fields[1].equals(actor.toString()) && Long.parseLong(fields[2]) > Instant.now().getEpochSecond();
++        } catch (RuntimeException exception) { return false; }
++    }
++    private byte[] sign(String body) {
++        try { Mac mac = Mac.getInstance("HmacSHA256"); mac.init(new SecretKeySpec(tokenKey, "HmacSHA256")); return mac.doFinal(body.getBytes(StandardCharsets.UTF_8)); }
++        catch (Exception exception) { throw new IllegalStateException(exception); }
++    }
++}
+diff --git a/src/main/java/br/com/gestaofrota/application/imports/FleetWorkbook.java b/src/main/java/br/com/gestaofrota/application/imports/FleetWorkbook.java
+new file mode 100644
+index 0000000..d904955
+--- /dev/null
++++ b/src/main/java/br/com/gestaofrota/application/imports/FleetWorkbook.java
+@@ -0,0 +1,160 @@
++package br.com.gestaofrota.application.imports;
++
++import org.apache.poi.ss.usermodel.*;
++import org.apache.poi.xssf.usermodel.XSSFWorkbook;
++import org.springframework.stereotype.Component;
++
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.util.*;
++
++@Component
++public class FleetWorkbook {
++    public static final int MAX_ROWS_PER_SHEET = 2000;
++    public static final Map<String, List<String>> HEADERS = Map.of(
++            "Veículos", List.of("Placa *", "Modelo *", "Capacidade total de assentos *", "Tipo de uso *", "Hodômetro km *", "Setor"),
++            "Motoristas", List.of("E-mail do usuário *", "Nome para conferência"),
++            "Fornecedores", List.of("CNPJ (pendente)", "Razão social (pendente)"),
++            "Vínculos", List.of("Placa (pendente)", "CNPJ do fornecedor (pendente)", "Código oficial do contrato (pendente)")
++    );
++    public static final List<String> SHEETS = List.of("Veículos", "Motoristas", "Fornecedores", "Vínculos");
++
++    public Parsed parse(byte[] file) {
++        List<ImportIssue> issues = new ArrayList<>();
++        Map<String, List<Map<String, String>>> rows = new LinkedHashMap<>();
++        for (String name : SHEETS) rows.put(name, new ArrayList<>());
++        try (Workbook workbook = WorkbookFactory.create(new ByteArrayInputStream(file))) {
++            DataFormatter formatter = new DataFormatter(Locale.forLanguageTag("pt-BR"));
++            for (String name : SHEETS) {
++                Sheet sheet = workbook.getSheet(name);
++                if (sheet == null) {
++                    issues.add(issue(name, 0, "Aba", "", "Aba obrigatória ausente", "Use a planilha modelo."));
++                    continue;
++                }
++                List<String> expected = HEADERS.get(name);
++                Row header = sheet.getRow(0);
++                boolean validHeader = true;
++                for (int col = 0; col < expected.size(); col++) {
++                    String actual = cell(header, col, formatter);
++                    if (!expected.get(col).equals(actual)) {
++                        issues.add(issue(name, 1, expected.get(col), actual, "Cabeçalho ausente ou alterado", "Baixe o modelo atualizado e mantenha os cabeçalhos."));
++                        validHeader = false;
++                    }
++                }
++                if (header != null) for (int col = expected.size(); col < header.getLastCellNum(); col++) {
++                    String extra = cell(header, col, formatter);
++                    if (!extra.isBlank()) {
++                        issues.add(issue(name, 1, "Coluna adicional", extra, "Cabeçalho inesperado", "Use apenas as colunas do modelo."));
++                        validHeader = false;
++                    }
++                }
++                if (!validHeader) continue;
++                if (sheet.getLastRowNum() > MAX_ROWS_PER_SHEET) {
++                    issues.add(issue(name, MAX_ROWS_PER_SHEET + 2, "Linhas", "", "Limite de linhas excedido", "Envie no máximo " + MAX_ROWS_PER_SHEET + " registros por aba."));
++                    continue;
++                }
++                int lastDataRow = 0;
++                for (int i = 1; i <= sheet.getLastRowNum(); i++) {
++                    if (hasValues(sheet.getRow(i), expected.size(), formatter)) lastDataRow = i;
++                }
++                for (int i = 1; i <= lastDataRow; i++) {
++                    Row row = sheet.getRow(i);
++                    if (!hasValues(row, expected.size(), formatter)) {
++                        issues.add(issue(name, i + 1, "Linha", "", "Linha vazia entre registros", "Remova a linha vazia."));
++                        continue;
++                    }
++                    Map<String, String> values = new LinkedHashMap<>();
++                    for (Cell source : row) {
++                        if (source.getColumnIndex() >= expected.size() && !formatter.formatCellValue(source).isBlank()) {
++                            issues.add(issue(name, i + 1, "Coluna adicional", formatter.formatCellValue(source), "Dado em coluna não prevista", "Use apenas as colunas do modelo; nenhum dado adicional será importado."));
++                        }
++                    }
++                    for (int col = 0; col < expected.size(); col++) {
++                        Cell source = row == null ? null : row.getCell(col);
++                        if (source != null && source.getCellType() == CellType.FORMULA) {
++                            issues.add(issue(name, i + 1, expected.get(col), "fórmula", "Fórmulas não são aceitas", "Cole o valor final como texto ou número."));
++                        }
++                        values.put(expected.get(col), cell(row, col, formatter));
++                    }
++                    values.put("_linha", Integer.toString(i + 1));
++                    rows.get(name).add(values);
++                }
++            }
++        } catch (Exception exception) {
++            issues.add(issue("Arquivo", 0, "Formato", "", "Arquivo Excel inválido ou corrompido", "Envie um arquivo .xlsx gerado a partir do modelo."));
++        }
++        return new Parsed(rows, issues);
++    }
++
++    public byte[] template() {
++        try (XSSFWorkbook workbook = new XSSFWorkbook()) {
++            Sheet instructions = workbook.createSheet("Instruções");
++            String[] lines = {
++                    "Importação inicial da frota", "Preencha as quatro abas sem alterar os cabeçalhos.",
++                    "* indica campo obrigatório. Não inclua senhas nesta planilha.",
++                    "Motoristas: informe o e-mail de um usuário ativo com perfil MOTORISTA já cadastrado.",
++                    "Capacidade total de assentos inclui o motorista. No Anexo A, vagas disponíveis excluem o motorista.",
++                    "Fornecedores e vínculos: aguardam CNPJ, razão social e código oficial dos contratos confirmados pela FSPH.",
++                    "Até essa confirmação, deixe essas duas abas sem dados. Linhas preenchidas nelas impedem a importação.",
++                    "As S10 do SVO precisam de placa, capacidade de assentos e hodômetro. A capacidade de quatro óbitos não é de assentos.",
++                    "O nome do motorista no Anexo A é situação atual; esta importação não cria vínculo permanente motorista-veículo."
++            };
++            for (int i = 0; i < lines.length; i++) instructions.createRow(i).createCell(0).setCellValue(lines[i]);
++            instructions.setColumnWidth(0, 11000);
++            CellStyle headerStyle = workbook.createCellStyle();
++            Font font = workbook.createFont(); font.setBold(true); font.setColor(IndexedColors.WHITE.getIndex());
++            headerStyle.setFont(font); headerStyle.setFillForegroundColor(IndexedColors.DARK_BLUE.getIndex());
++            headerStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
++            for (String name : SHEETS) {
++                Sheet sheet = workbook.createSheet(name);
++                Row row = sheet.createRow(0);
++                List<String> headers = HEADERS.get(name);
++                for (int i = 0; i < headers.size(); i++) {
++                    Cell cell = row.createCell(i); cell.setCellValue(headers.get(i)); cell.setCellStyle(headerStyle);
++                    sheet.setColumnWidth(i, Math.min(10500, Math.max(4500, headers.get(i).length() * 300)));
++                }
++                sheet.createFreezePane(0, 1);
++                sheet.setAutoFilter(new org.apache.poi.ss.util.CellRangeAddress(0, 0, 0, headers.size() - 1));
++            }
++            ByteArrayOutputStream out = new ByteArrayOutputStream(); workbook.write(out); return out.toByteArray();
++        } catch (IOException exception) { throw new IllegalStateException("Falha ao gerar modelo", exception); }
++    }
++
++    public byte[] report(List<ImportIssue> issues) {
++        try (XSSFWorkbook workbook = new XSSFWorkbook()) {
++            Sheet sheet = workbook.createSheet("Inconsistências");
++            String[] headers = {"Aba", "Linha", "Campo", "Valor informado", "Tipo", "Erro", "Orientação de correção"};
++            Row header = sheet.createRow(0);
++            for (int i = 0; i < headers.length; i++) header.createCell(i).setCellValue(headers[i]);
++            CellStyle errorStyle = workbook.createCellStyle(); errorStyle.setFillForegroundColor(IndexedColors.ROSE.getIndex()); errorStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
++            CellStyle warningStyle = workbook.createCellStyle(); warningStyle.setFillForegroundColor(IndexedColors.LIGHT_YELLOW.getIndex()); warningStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
++            int index = 1;
++            for (ImportIssue issue : issues) {
++                Row row = sheet.createRow(index++);
++                String[] values = {issue.sheet(), Integer.toString(issue.row()), issue.field(), issue.value(), issue.severity(), issue.error(), issue.correction()};
++                for (int i = 0; i < values.length; i++) { Cell cell = row.createCell(i); cell.setCellValue(values[i]); cell.setCellStyle("ERRO".equals(issue.severity()) ? errorStyle : warningStyle); }
++            }
++            for (int i = 0; i < headers.length; i++) sheet.setColumnWidth(i, i >= 5 ? 11000 : 6000);
++            sheet.createFreezePane(0, 1);
++            ByteArrayOutputStream out = new ByteArrayOutputStream(); workbook.write(out); return out.toByteArray();
++        } catch (IOException exception) { throw new IllegalStateException("Falha ao gerar relatório", exception); }
++    }
++
++    private static boolean hasValues(Row row, int count, DataFormatter formatter) {
++        if (row == null) return false;
++        for (Cell source : row) if (!formatter.formatCellValue(source).isBlank()) return true;
++        return false;
++    }
++
++    private static String cell(Row row, int col, DataFormatter formatter) {
++        if (row == null || row.getCell(col) == null) return "";
++        return formatter.formatCellValue(row.getCell(col)).trim();
++    }
++
++    public static ImportIssue issue(String sheet, int row, String field, String value, String error, String correction) {
++        return new ImportIssue(sheet, row, field, value, "ERRO", error, correction);
++    }
++
++    public record Parsed(Map<String, List<Map<String, String>>> rows, List<ImportIssue> issues) { }
++}
+diff --git a/src/main/java/br/com/gestaofrota/application/imports/ImportIssue.java b/src/main/java/br/com/gestaofrota/application/imports/ImportIssue.java
+new file mode 100644
+index 0000000..5e205cf
+--- /dev/null
++++ b/src/main/java/br/com/gestaofrota/application/imports/ImportIssue.java
+@@ -0,0 +1,5 @@
++package br.com.gestaofrota.application.imports;
++
++public record ImportIssue(String sheet, int row, String field, String value,
++                          String severity, String error, String correction) {
++}
+diff --git a/src/main/java/br/com/gestaofrota/application/imports/ImportOutcome.java b/src/main/java/br/com/gestaofrota/application/imports/ImportOutcome.java
+new file mode 100644
+index 0000000..a9d1c50
+--- /dev/null
++++ b/src/main/java/br/com/gestaofrota/application/imports/ImportOutcome.java
+@@ -0,0 +1,10 @@
++package br.com.gestaofrota.application.imports;
++
++import java.time.Instant;
++import java.util.List;
++import java.util.UUID;
++
++public record ImportOutcome(boolean imported, String message, UUID importId, UUID actorUserId,
++                            Instant importedAt, int vehicleCount, int driverCount,
++                            int supplierCount, int linkCount, List<ImportIssue> issues) {
++}
+diff --git a/src/main/java/br/com/gestaofrota/application/imports/ImportPreview.java b/src/main/java/br/com/gestaofrota/application/imports/ImportPreview.java
+new file mode 100644
+index 0000000..6d5abea
+--- /dev/null
++++ b/src/main/java/br/com/gestaofrota/application/imports/ImportPreview.java
+@@ -0,0 +1,10 @@
++package br.com.gestaofrota.application.imports;
++
++import java.util.List;
++import java.util.Map;
++
++public record ImportPreview(String validationToken, boolean canImport, int vehicleCount,
++                            int driverCount, int supplierCount, int linkCount,
++                            int errorCount, List<ImportIssue> issues,
++                            Map<String, List<Map<String, String>>> rows) {
++}
+diff --git a/src/main/java/br/com/gestaofrota/application/imports/ImportRun.java b/src/main/java/br/com/gestaofrota/application/imports/ImportRun.java
+new file mode 100644
+index 0000000..5b4767a
+--- /dev/null
++++ b/src/main/java/br/com/gestaofrota/application/imports/ImportRun.java
+@@ -0,0 +1,7 @@
++package br.com.gestaofrota.application.imports;
++
++import java.time.Instant;
++import java.util.UUID;
++
++public record ImportRun(UUID id, String fileSha256, UUID actorUserId, Instant importedAt,
++                        int vehicleCount, int driverCount, int supplierCount, int linkCount) { }
+diff --git a/src/main/resources/db/migration/V31__create_fleet_import_runs.sql b/src/main/resources/db/migration/V31__create_fleet_import_runs.sql
+new file mode 100644
+index 0000000..32cf84f
+--- /dev/null
++++ b/src/main/resources/db/migration/V31__create_fleet_import_runs.sql
+@@ -0,0 +1,10 @@
++CREATE TABLE fleet_import_runs (
++    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
++    file_sha256 CHAR(64) NOT NULL UNIQUE,
++    actor_user_id UUID NOT NULL REFERENCES users(id),
++    imported_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
++    vehicle_count INTEGER NOT NULL,
++    driver_count INTEGER NOT NULL,
++    supplier_count INTEGER NOT NULL DEFAULT 0,
++    link_count INTEGER NOT NULL DEFAULT 0
++);
+diff --git a/src/test/java/br/com/gestaofrota/FleetImportIntegrationTests.java b/src/test/java/br/com/gestaofrota/FleetImportIntegrationTests.java
+new file mode 100644
+index 0000000..6534040
+--- /dev/null
++++ b/src/test/java/br/com/gestaofrota/FleetImportIntegrationTests.java
+@@ -0,0 +1,83 @@
++package br.com.gestaofrota;
++
++import br.com.gestaofrota.application.imports.FleetImportService;
++import br.com.gestaofrota.application.imports.FleetWorkbook;
++import org.apache.poi.xssf.usermodel.XSSFWorkbook;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.jdbc.core.JdbcTemplate;
++
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++@SpringBootTest
++class FleetImportIntegrationTests extends PostgresIntegrationTest {
++    @Autowired FleetWorkbook workbook;
++    @Autowired FleetImportService imports;
++    @Autowired JdbcTemplate jdbc;
++
++    @Test
++    void validationDoesNotWriteAndConfirmationIsIdempotent() throws Exception {
++        UUID actor = jdbc.queryForObject("SELECT id FROM users WHERE email = 'admin.test@exemplo.com'", UUID.class);
++        String plate = "IM" + UUID.randomUUID().toString().replace("-", "").substring(0, 5).toUpperCase();
++        byte[] file = file(plate, null);
++        int before = count("fleet_import_runs");
++        var preview = imports.validate(file, actor);
++        assertThat(preview.canImport()).isTrue();
++        assertThat(count("fleet_import_runs")).isEqualTo(before);
++        assertThat(countPlate(plate)).isZero();
++        var outcome = imports.confirm(file, actor, preview.validationToken());
++        assertThat(outcome.imported()).isTrue();
++        assertThat(countPlate(plate)).isEqualTo(1);
++        assertThat(count("fleet_import_runs")).isEqualTo(before + 1);
++        assertThat(imports.confirm(file, actor, preview.validationToken()).imported()).isFalse();
++        assertThat(countPlate(plate)).isEqualTo(1);
++    }
++
++    @Test
++    void failureOnSecondVehicleRollsBackWholeBatch() throws Exception {
++        UUID actor = jdbc.queryForObject("SELECT id FROM users WHERE email = 'admin.test@exemplo.com'", UUID.class);
++        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 5).toUpperCase();
++        String first = "A" + suffix + "1";
++        String second = "B" + suffix + "2";
++        byte[] file = file(first, second);
++        var preview = imports.validate(file, actor);
++        assertThat(preview.canImport()).isTrue();
++        int before = count("fleet_import_runs");
++        jdbc.execute("CREATE OR REPLACE FUNCTION reject_import_vehicle() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.plate = '" + second + "' THEN RAISE EXCEPTION 'forced import failure'; END IF; RETURN NEW; END $$");
++        jdbc.execute("CREATE TRIGGER reject_import_vehicle_trigger BEFORE INSERT ON vehicles FOR EACH ROW EXECUTE FUNCTION reject_import_vehicle()");
++        try {
++            assertThatThrownBy(() -> imports.confirm(file, actor, preview.validationToken())).isInstanceOf(RuntimeException.class);
++            assertThat(countPlate(first)).isZero();
++            assertThat(countPlate(second)).isZero();
++            assertThat(count("fleet_import_runs")).isEqualTo(before);
++        } finally {
++            jdbc.execute("DROP TRIGGER IF EXISTS reject_import_vehicle_trigger ON vehicles");
++            jdbc.execute("DROP FUNCTION IF EXISTS reject_import_vehicle()");
++        }
++    }
++
++    private int count(String table) { return jdbc.queryForObject("SELECT count(*) FROM " + table, Integer.class); }
++    private int countPlate(String plate) { return jdbc.queryForObject("SELECT count(*) FROM vehicles WHERE plate = ?", Integer.class, plate); }
++    private byte[] file(String first, String second) throws Exception {
++        try (XSSFWorkbook xlsx = new XSSFWorkbook(new ByteArrayInputStream(workbook.template()));
++             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
++            vehicleRow(xlsx, 1, first);
++            if (second != null) vehicleRow(xlsx, 2, second);
++            xlsx.write(out); return out.toByteArray();
++        }
++    }
++    private void vehicleRow(XSSFWorkbook xlsx, int index, String plate) {
++        var row = xlsx.getSheet("Veículos").createRow(index);
++        row.createCell(0).setCellValue(plate);
++        row.createCell(1).setCellValue("Modelo de teste");
++        row.createCell(2).setCellValue(5);
++        row.createCell(3).setCellValue("ADMINISTRATIVO");
++        row.createCell(4).setCellValue(0);
++    }
++}
+diff --git a/src/test/java/br/com/gestaofrota/FleetImportMigrationTests.java b/src/test/java/br/com/gestaofrota/FleetImportMigrationTests.java
+new file mode 100644
+index 0000000..458769d
+--- /dev/null
++++ b/src/test/java/br/com/gestaofrota/FleetImportMigrationTests.java
+@@ -0,0 +1,44 @@
++package br.com.gestaofrota;
++
++import org.flywaydb.core.Flyway;
++import org.junit.jupiter.api.Test;
++import org.springframework.jdbc.core.JdbcTemplate;
++import org.springframework.jdbc.datasource.DriverManagerDataSource;
++
++import java.util.LinkedHashMap;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class FleetImportMigrationTests extends PostgresIntegrationTest {
++    @Test
++    void version31PreservesPublishedVersion30RowsAndChecksums() {
++        String schema = "import_" + UUID.randomUUID().toString().replace("-", "");
++        Flyway.configure().dataSource(jdbcUrl(), databaseUsername(), databasePassword())
++                .schemas(schema).defaultSchema(schema).locations("classpath:db/migration")
++                .target("30").cleanDisabled(true).load().migrate();
++        var source = new DriverManagerDataSource(jdbcUrl(), databaseUsername(), databasePassword());
++        var properties = new java.util.Properties();
++        properties.setProperty("currentSchema", schema);
++        source.setConnectionProperties(properties);
++        var jdbc = new JdbcTemplate(source);
++        UUID sector = UUID.randomUUID(), user = UUID.randomUUID();
++        jdbc.update("INSERT INTO sectors(id,name) VALUES(?, 'Import preserved sector')", sector);
++        jdbc.update("INSERT INTO users(id,sector_id,name,email,password_hash,role) VALUES(?,?,'Existing driver','preserved@import.test','same-hash','MOTORISTA')", user, sector);
++        jdbc.update("INSERT INTO drivers(id,user_id) VALUES(?,?)", UUID.randomUUID(), user);
++        jdbc.update("INSERT INTO vehicles(id,plate,model,capacity,usage_type,current_odometer_km) VALUES(?,'IMP0031','Preserved',5,'Transporte',900)", UUID.randomUUID());
++        var before = new LinkedHashMap<String, Object>();
++        for (String table : jdbc.queryForList("SELECT tablename FROM pg_tables WHERE schemaname = ? AND tablename <> 'flyway_schema_history' ORDER BY tablename", String.class, schema)) {
++            before.put(table, jdbc.queryForList("SELECT to_jsonb(t)::text AS row FROM " + table + " t ORDER BY 1"));
++        }
++        var history = jdbc.queryForList("SELECT version,script,checksum,success FROM flyway_schema_history ORDER BY installed_rank");
++        Flyway current = Flyway.configure().dataSource(jdbcUrl(), databaseUsername(), databasePassword())
++                .schemas(schema).defaultSchema(schema).locations("classpath:db/migration").cleanDisabled(true).load();
++        assertThat(current.migrate().migrationsExecuted).isEqualTo(1);
++        current.validate();
++        assertThat(current.info().current().getVersion().toString()).isEqualTo("31");
++        before.forEach((table, rows) -> assertThat(jdbc.queryForList("SELECT to_jsonb(t)::text AS row FROM " + table + " t ORDER BY 1")).as(table).isEqualTo(rows));
++        assertThat(jdbc.queryForList("SELECT version,script,checksum,success FROM flyway_schema_history WHERE version IS NULL OR version::int <= 30 ORDER BY installed_rank")).isEqualTo(history);
++        assertThat(jdbc.queryForObject("SELECT count(*) FROM fleet_import_runs", Integer.class)).isZero();
++    }
++}
+diff --git a/src/test/java/br/com/gestaofrota/GestaoFrotaApplicationTests.java b/src/test/java/br/com/gestaofrota/GestaoFrotaApplicationTests.java
+index 8a95276..779b009 100644
+--- a/src/test/java/br/com/gestaofrota/GestaoFrotaApplicationTests.java
++++ b/src/test/java/br/com/gestaofrota/GestaoFrotaApplicationTests.java
+@@ -25,6 +25,7 @@ import br.com.gestaofrota.application.services.SvoTeamService;
+ import br.com.gestaofrota.application.services.SvoDutyShiftService;
+ import br.com.gestaofrota.application.services.FuelCardService;
+ import br.com.gestaofrota.application.services.SvoDeathRequestService;
++import br.com.gestaofrota.application.imports.FleetImportService;
+ import br.com.gestaofrota.infra.repositories.RolePermissionRepository;
+ import org.junit.jupiter.api.Test;
+ import org.springframework.beans.factory.annotation.Autowired;
+@@ -110,6 +111,10 @@ class GestaoFrotaApplicationTests {
+ 	@MockitoBean
+ 	private SvoDeathRequestService svoDeathRequestService;
+ 
++	@MockitoBean
++	private FleetImportService fleetImportService;
++
++
+ 	@MockitoBean
+ 	private RolePermissionRepository rolePermissionRepository;
+ 
+diff --git a/src/test/java/br/com/gestaofrota/StagingReleaseMigrationTests.java b/src/test/java/br/com/gestaofrota/StagingReleaseMigrationTests.java
+index 20564dc..59e1f51 100644
+--- a/src/test/java/br/com/gestaofrota/StagingReleaseMigrationTests.java
++++ b/src/test/java/br/com/gestaofrota/StagingReleaseMigrationTests.java
+@@ -17,9 +17,9 @@ class StagingReleaseMigrationTests extends PostgresIntegrationTest {
+     void migratesAnEmptyDatabaseWithoutDuplicateVersions() {
+         String schema = schema();
+         Flyway release = flyway(schema, null);
+-        assertThat(release.migrate().migrationsExecuted).isEqualTo(29); // Published history has no V11.
++        assertThat(release.migrate().migrationsExecuted).isEqualTo(30); // Published history has no V11.
+         release.validate();
+-        assertThat(release.info().current().getVersion().toString()).isEqualTo("30");
++        assertThat(release.info().current().getVersion().toString()).isEqualTo("31");
+     }
+ 
+     @Test
+@@ -46,9 +46,9 @@ class StagingReleaseMigrationTests extends PostgresIntegrationTest {
+         var permissions = jdbc.queryForList("SELECT role, permission FROM role_permissions ORDER BY role, permission");
+ 
+         Flyway release = flyway(schema, null);
+-        assertThat(release.migrate().migrationsExecuted).isEqualTo(5);
++        assertThat(release.migrate().migrationsExecuted).isEqualTo(6);
+         release.validate();
+-        assertThat(release.info().current().getVersion().toString()).isEqualTo("30");
++        assertThat(release.info().current().getVersion().toString()).isEqualTo("31");
+         for (String table : tables) assertThat(rows(jdbc, table)).as(table).isEqualTo(rows.get(table));
+         assertThat(jdbc.queryForList("SELECT version, script, checksum, success FROM flyway_schema_history WHERE version IS NULL OR version::int <= 25 ORDER BY installed_rank"))
+                 .isEqualTo(history);
+diff --git a/src/test/java/br/com/gestaofrota/api/v1/controllers/FleetImportControllerAuthorizationTests.java b/src/test/java/br/com/gestaofrota/api/v1/controllers/FleetImportControllerAuthorizationTests.java
+new file mode 100644
+index 0000000..7e44c22
+--- /dev/null
++++ b/src/test/java/br/com/gestaofrota/api/v1/controllers/FleetImportControllerAuthorizationTests.java
+@@ -0,0 +1,66 @@
++package br.com.gestaofrota.api.v1.controllers;
++
++import br.com.gestaofrota.api.v1.errors.RestAccessDeniedHandler;
++import br.com.gestaofrota.api.v1.errors.RestAuthenticationEntryPoint;
++import br.com.gestaofrota.application.imports.FleetImportService;
++import br.com.gestaofrota.application.imports.FleetWorkbook;
++import br.com.gestaofrota.infra.security.SecurityConfig;
++import br.com.gestaofrota.infra.security.jwt.JwtService;
++import br.com.gestaofrota.infra.security.services.CustomUserDetailsService;
++import br.com.gestaofrota.infra.security.services.RevokedTokenService;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
++import org.springframework.context.annotation.Import;
++import org.springframework.mock.web.MockMultipartFile;
++import org.springframework.test.context.ActiveProfiles;
++import org.springframework.test.context.bean.override.mockito.MockitoBean;
++import org.springframework.test.web.servlet.MockMvc;
++
++import static org.mockito.Mockito.*;
++import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++@WebMvcTest(FleetImportController.class)
++@ActiveProfiles("test")
++@Import({SecurityConfig.class, RestAuthenticationEntryPoint.class, RestAccessDeniedHandler.class})
++class FleetImportControllerAuthorizationTests {
++    @Autowired MockMvc mvc;
++    @MockitoBean FleetImportService imports;
++    @MockitoBean FleetWorkbook workbook;
++    @MockitoBean JwtService jwtService;
++    @MockitoBean RevokedTokenService revokedTokens;
++    @MockitoBean CustomUserDetailsService users;
++
++    @Test
++    void anonymousCannotReadTemplate() throws Exception {
++        mvc.perform(get("/api/v1/fleet-imports/template")).andExpect(status().isUnauthorized());
++        verifyNoInteractions(imports, workbook);
++    }
++
++    @Test
++    void fleetWritePermissionsCannotSubstituteForAdministratorRole() throws Exception {
++        for (String path : new String[] {"", "/template"}) {
++            mvc.perform(get("/api/v1/fleet-imports" + path)
++                    .with(user("manager").authorities(() -> "VEHICLES_WRITE", () -> "DRIVERS_WRITE")))
++                    .andExpect(status().isForbidden());
++        }
++        for (String path : new String[] {"/validate", "/report", "/confirm"}) {
++            mvc.perform(multipart("/api/v1/fleet-imports" + path)
++                    .file(new MockMultipartFile("file", "fleet.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", new byte[] {1}))
++                    .file(new MockMultipartFile("validationToken", "token".getBytes()))
++                    .with(user("manager").authorities(() -> "VEHICLES_WRITE", () -> "DRIVERS_WRITE")))
++                    .andExpect(status().isForbidden());
++        }
++        verifyNoInteractions(imports, workbook);
++    }
++
++    @Test
++    void administratorCanDownloadTemplate() throws Exception {
++        when(workbook.template()).thenReturn(new byte[] {1, 2});
++        mvc.perform(get("/api/v1/fleet-imports/template").with(user("admin").roles("ADMIN")))
++                .andExpect(status().isOk());
++        verify(workbook).template();
++    }
++}
+diff --git a/src/test/java/br/com/gestaofrota/application/imports/FleetImportServiceTests.java b/src/test/java/br/com/gestaofrota/application/imports/FleetImportServiceTests.java
+new file mode 100644
+index 0000000..bf86c5a
+--- /dev/null
++++ b/src/test/java/br/com/gestaofrota/application/imports/FleetImportServiceTests.java
+@@ -0,0 +1,186 @@
++package br.com.gestaofrota.application.imports;
++
++import br.com.gestaofrota.application.services.DriverService;
++import br.com.gestaofrota.application.services.VehicleService;
++import br.com.gestaofrota.infra.repositories.*;
++import org.apache.poi.xssf.usermodel.XSSFWorkbook;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.springframework.jdbc.core.JdbcTemplate;
++
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
++import java.util.UUID;
++
++import static org.junit.jupiter.api.Assertions.*;
++import static org.mockito.ArgumentMatchers.*;
++import static org.mockito.Mockito.*;
++
++class FleetImportServiceTests {
++    private FleetWorkbook workbook;
++    private VehicleRepository vehicles;
++    private JdbcTemplate jdbc;
++    private VehicleService vehicleService;
++    private FleetImportService service;
++    private final UUID actor = UUID.randomUUID();
++
++    @BeforeEach
++    void setUp() {
++        workbook = new FleetWorkbook();
++        vehicles = mock(VehicleRepository.class);
++        jdbc = mock(JdbcTemplate.class);
++        vehicleService = mock(VehicleService.class);
++        when(jdbc.queryForObject(anyString(), eq(Boolean.class), anyString())).thenReturn(false);
++        service = new FleetImportService(workbook, vehicles, mock(DriverRepository.class),
++                mock(UserRepository.class), mock(SectorRepository.class), vehicleService,
++                mock(DriverService.class), jdbc, "segredo-de-teste-com-mais-de-32-caracteres");
++    }
++
++    @Test
++    void formulasAndUnexpectedDataColumnsCannotBeSilentlyImported() throws Exception {
++        byte[] file = editWorkbook(w -> {
++            var row = w.getSheet("Veículos").createRow(1);
++            row.createCell(0).setCellValue("NVL0615"); row.createCell(1).setCellValue("Fiat Ducato");
++            row.createCell(2).setCellFormula("1+2"); row.createCell(3).setCellValue("CARGA");
++            row.createCell(4).setCellValue(0); row.createCell(8).setCellValue("Dado que seria descartado");
++            w.getSheet("Motoristas").createRow(1).createCell(4).setCellValue("Nome sem coluna de e-mail");
++        });
++        var preview = service.validate(file, actor);
++        assertFalse(preview.canImport());
++        assertTrue(preview.issues().stream().anyMatch(i -> i.error().contains("Fórmulas")));
++        assertEquals(2, preview.issues().stream().filter(i -> i.error().equals("Dado em coluna não prevista")).count());
++        verifyNoInteractions(vehicleService);
++    }
++
++    @Test
++    void excessiveRowsAndCorruptExcelProduceBlockingIssues() throws Exception {
++        byte[] tooMany = editWorkbook(w -> w.getSheet("Veículos").createRow(FleetWorkbook.MAX_ROWS_PER_SHEET + 1).createCell(0).setCellValue("NVL0615"));
++        assertTrue(service.validate(tooMany, actor).issues().stream().anyMatch(i -> i.error().equals("Limite de linhas excedido")));
++        assertFalse(service.validate(new byte[] {'P', 'K', 0, 0, 0}, actor).canImport());
++        assertFalse(service.validate(new byte[5 * 1024 * 1024 + 1], actor).canImport());
++        verifyNoInteractions(vehicleService);
++    }
++
++    @Test
++    void tamperedTokenAndChangedDatabaseBlockConfirmation() throws Exception {
++        byte[] file = validVehicle();
++        var preview = service.validate(file, actor);
++        assertFalse(service.confirm(file, actor, preview.validationToken() + "x").imported());
++        when(vehicles.existsByPlateIgnoreCase("NVL0615")).thenReturn(true);
++        assertFalse(service.confirm(file, actor, preview.validationToken()).imported());
++        verifyNoInteractions(vehicleService);
++        verify(jdbc, never()).update(anyString(), any(Object[].class));
++    }
++
++    @Test
++    void emptyWorkbookIsRejectedWithoutWrites() {
++        ImportPreview result = service.validate(workbook.template(), actor);
++        assertFalse(result.canImport());
++        assertTrue(result.issues().stream().anyMatch(i -> i.error().contains("não contém registros")));
++        verify(jdbc, never()).update(anyString(), any(Object[].class));
++        verifyNoInteractions(vehicleService);
++    }
++
++    @Test
++    void missingSheetAndInvalidPlateAreReportedWithOriginalLocation() throws Exception {
++        byte[] file = editWorkbook(w -> {
++            w.removeSheetAt(w.getSheetIndex("Fornecedores"));
++            var row = w.getSheet("Veículos").createRow(1);
++            row.createCell(0).setCellValue("PLACA?"); row.createCell(1).setCellValue("Modelo");
++            row.createCell(2).setCellValue(5); row.createCell(3).setCellValue("ADMINISTRATIVO");
++            row.createCell(4).setCellValue(0);
++        });
++        ImportPreview result = service.validate(file, actor);
++        assertFalse(result.canImport());
++        assertTrue(result.issues().stream().anyMatch(i -> i.sheet().equals("Fornecedores") && i.error().contains("Aba obrigatória")));
++        assertTrue(result.issues().stream().anyMatch(i -> i.sheet().equals("Veículos") && i.row() == 2 && i.field().equals("Placa")));
++        verify(jdbc, never()).update(anyString(), any(Object[].class));
++    }
++
++    @Test
++    void duplicatePlatesAreRejectedBeforeConfirmation() throws Exception {
++        byte[] file = editWorkbook(w -> {
++            for (int i = 1; i <= 2; i++) {
++                var row = w.getSheet("Veículos").createRow(i);
++                row.createCell(0).setCellValue(i == 1 ? "NVL-0615" : "NVL0615");
++                row.createCell(1).setCellValue("Fiat Ducato"); row.createCell(2).setCellValue(3);
++                row.createCell(3).setCellValue("CARGA"); row.createCell(4).setCellValue(0);
++            }
++        });
++        ImportPreview result = service.validate(file, actor);
++        assertFalse(result.canImport());
++        assertTrue(result.issues().stream().anyMatch(i -> i.error().contains("repetida no arquivo")));
++    }
++
++    @Test
++    void existingPlateAndUnknownSectorAreBothReported() throws Exception {
++        when(vehicles.existsByPlateIgnoreCase("NVL0615")).thenReturn(true);
++        byte[] file = editWorkbook(w -> {
++            var row = w.getSheet("Veículos").createRow(1);
++            row.createCell(0).setCellValue("NVL0615"); row.createCell(1).setCellValue("Fiat Ducato");
++            row.createCell(2).setCellValue(3); row.createCell(3).setCellValue("CARGA");
++            row.createCell(4).setCellValue(0); row.createCell(5).setCellValue("Setor inexistente");
++        });
++        ImportPreview result = service.validate(file, actor);
++        assertFalse(result.canImport());
++        assertTrue(result.issues().stream().anyMatch(i -> i.error().equals("Veículo já cadastrado")));
++        assertTrue(result.issues().stream().anyMatch(i -> i.error().equals("Setor inexistente")));
++    }
++
++    @Test
++    void unknownDriverUserAndPendingSupplierProduceBlockingIssues() throws Exception {
++        byte[] file = editWorkbook(w -> {
++            w.getSheet("Motoristas").createRow(1).createCell(0).setCellValue("motorista@exemplo.com");
++            var supplier = w.getSheet("Fornecedores").createRow(1);
++            supplier.createCell(0).setCellValue("123");
++            supplier.createCell(1).setCellValue("Locadora a confirmar");
++        });
++        ImportPreview result = service.validate(file, actor);
++        assertFalse(result.canImport());
++        assertTrue(result.issues().stream().anyMatch(i -> i.error().equals("Usuário inexistente")));
++        assertTrue(result.issues().stream().anyMatch(i -> i.error().equals("CNPJ inválido")));
++        assertTrue(result.issues().stream().anyMatch(i -> i.error().contains("pendente de definição")));
++        try (XSSFWorkbook report = new XSSFWorkbook(new ByteArrayInputStream(workbook.report(result.issues())))) {
++            assertEquals("Inconsistências", report.getSheetAt(0).getSheetName());
++            assertTrue(report.getSheetAt(0).getLastRowNum() >= 3);
++        }
++    }
++
++    @Test
++    void onlyValidatedIdenticalFileCanBeConfirmed() throws Exception {
++        byte[] file = validVehicle();
++        ImportPreview preview = service.validate(file, actor);
++        assertTrue(preview.canImport());
++        assertNotNull(preview.validationToken());
++        assertFalse(service.confirm(file, UUID.randomUUID(), preview.validationToken()).imported());
++        assertFalse(service.confirm(validVehicleWithOtherPlate(), actor, preview.validationToken()).imported());
++        verify(jdbc, never()).update(anyString(), any(Object[].class));
++    }
++
++    @Test
++    void validFileCreatesVehicleAndImportRecord() throws Exception {
++        byte[] file = validVehicle();
++        when(jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
++        ImportOutcome result = service.confirm(file, actor, service.validate(file, actor).validationToken());
++        assertTrue(result.imported());
++        assertEquals(1, result.vehicleCount());
++        verify(vehicleService).create(null, "NVL0615", "Fiat Ducato", 3, "CARGA", 0L);
++    }
++
++    private byte[] validVehicle() throws Exception { return vehicle("NVL0615"); }
++    private byte[] validVehicleWithOtherPlate() throws Exception { return vehicle("RRA3D37"); }
++    private byte[] vehicle(String plate) throws Exception {
++        return editWorkbook(w -> {
++            var row = w.getSheet("Veículos").createRow(1);
++            row.createCell(0).setCellValue(plate); row.createCell(1).setCellValue("Fiat Ducato");
++            row.createCell(2).setCellValue(3); row.createCell(3).setCellValue("CARGA");
++            row.createCell(4).setCellValue(0);
++        });
++    }
++    private byte[] editWorkbook(java.util.function.Consumer<XSSFWorkbook> edit) throws Exception {
++        try (XSSFWorkbook w = new XSSFWorkbook(new ByteArrayInputStream(workbook.template()));
++             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
++            edit.accept(w); w.write(out); return out.toByteArray();
++        }
++    }
++}
+diff --git a/src/test/java/br/com/gestaofrota/infra/config/OpenApiConfigTests.java b/src/test/java/br/com/gestaofrota/infra/config/OpenApiConfigTests.java
+index 289ef9c..0a9b0ea 100644
+--- a/src/test/java/br/com/gestaofrota/infra/config/OpenApiConfigTests.java
++++ b/src/test/java/br/com/gestaofrota/infra/config/OpenApiConfigTests.java
+@@ -21,6 +21,7 @@ import br.com.gestaofrota.application.services.SvoTeamService;
+ import br.com.gestaofrota.application.services.SvoDutyShiftService;
+ import br.com.gestaofrota.application.services.FuelCardService;
+ import br.com.gestaofrota.application.services.SvoDeathRequestService;
++import br.com.gestaofrota.application.imports.FleetImportService;
+ import br.com.gestaofrota.infra.repositories.RolePermissionRepository;
+ import br.com.gestaofrota.infra.config.startup.AdminInitializer;
+ import br.com.gestaofrota.infra.security.services.RevokedTokenService;
+@@ -117,6 +118,10 @@ class OpenApiConfigTests {
+     @MockitoBean
+     private SvoDeathRequestService svoDeathRequestService;
+ 
++    @MockitoBean
++    private FleetImportService fleetImportService;
++
++
+     @MockitoBean
+     private RolePermissionRepository rolePermissionRepository;
+ 
